@@ -1,0 +1,287 @@
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  Check,
+  ChevronDown,
+  KeyRound,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { getProviderPreset } from '../config/providers'
+import type { ApiKeyProfile } from '../types/chat'
+import { ProviderBadge } from './ProviderBadge'
+
+interface ModelSwitcherProps {
+  keyProfiles: ApiKeyProfile[]
+  activeKeyId: string | null
+  activeModel: string
+  hasMessages: boolean
+  onSelect: (keyId: string, model: string) => void
+  onSyncModels: (keyId: string) => Promise<void>
+  onOpenKeyVault: () => void
+}
+
+export function ModelSwitcher({
+  keyProfiles,
+  activeKeyId,
+  activeModel,
+  hasMessages,
+  onSelect,
+  onSyncModels,
+  onOpenKeyVault,
+}: ModelSwitcherProps) {
+  const [open, setOpen] = useState(false)
+  const [customModelInput, setCustomModelInput] = useState('')
+  const [syncingKeyId, setSyncingKeyId] = useState<string | null>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
+
+  const enabledKeys = keyProfiles.filter((k) => k.enabled)
+  const activeKey = enabledKeys.find((k) => k.id === activeKeyId) ?? enabledKeys[0] ?? null
+  const displayModel = activeModel || activeKey?.defaultModel || ''
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false)
+      }
+    }
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    document.addEventListener('keydown', handleEscape)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleEscape)
+    }
+  }, [])
+
+  return (
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="group flex items-center gap-2 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] px-3 py-1.5 text-left transition hover:border-[var(--ux-border-strong)] hover:bg-[var(--ux-surface-hover)] cursor-pointer max-w-[300px] sm:max-w-[380px]"
+      >
+        {activeKey ? (
+          <>
+            <ProviderBadge providerId={activeKey.providerId} size="xs" />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-[13px] font-semibold text-[var(--ux-text)]">
+                  {activeKey.label}
+                </span>
+                <span className="hidden sm:inline text-[var(--ux-text-muted)]">·</span>
+                <span className="hidden sm:inline truncate text-[12px] text-[var(--ux-text-muted)] font-mono">
+                  {displayModel}
+                </span>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <KeyRound className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+            <span className="text-[13px] font-medium text-[var(--ux-text)]">Add API Key</span>
+          </>
+        )}
+        <ChevronDown
+          className={`h-3.5 w-3.5 text-[var(--ux-text-muted)] transition-transform shrink-0 ${
+            open ? 'rotate-180' : ''
+          }`}
+        />
+      </button>
+
+      {open && (
+        <div className="absolute left-0 top-[calc(100%+8px)] z-50 w-[330px] sm:w-[390px] overflow-hidden rounded-2xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface-elevated)] shadow-2xl shadow-black/40 ultrax-animate-in">
+          <div className="border-b border-[var(--ux-border)] px-3.5 py-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ux-text-muted)]">
+                Switch API Key & Model
+              </span>
+              {hasMessages && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-400">
+                  <ArrowLeftRight className="h-2.5 w-2.5" />
+                  Context transfers
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="max-h-[340px] overflow-y-auto p-2 space-y-2">
+            {enabledKeys.length === 0 ? (
+              <div className="px-3 py-6 text-center">
+                <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <p className="text-sm font-medium text-[var(--ux-text)]">No API keys added yet</p>
+                <p className="mt-1 text-xs text-[var(--ux-text-muted)]">
+                  Add free keys from Gemini, Groq, OpenRouter, Cerebras, or Mistral.
+                </p>
+              </div>
+            ) : (
+              enabledKeys.map((keyProfile) => {
+                const preset = getProviderPreset(keyProfile.providerId)
+                const isActiveKey = activeKey?.id === keyProfile.id
+                const modelIds = Array.from(
+                  new Set([
+                    keyProfile.defaultModel,
+                    ...keyProfile.customModels,
+                    ...preset.models.map((m) => m.id),
+                  ]),
+                ).filter(Boolean)
+
+                return (
+                  <div
+                    key={keyProfile.id}
+                    className={`rounded-xl border p-2 transition ${
+                      isActiveKey
+                        ? 'border-indigo-500/40 bg-indigo-500/[0.06]'
+                        : 'border-[var(--ux-border)] bg-[var(--ux-bg)]/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between px-1.5 pb-1.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <ProviderBadge providerId={keyProfile.providerId} size="xs" />
+                        <span className="truncate text-xs font-semibold text-[var(--ux-text)]">
+                          {keyProfile.label}
+                        </span>
+                        <span className="text-[10px] text-[var(--ux-text-muted)]">
+                          {preset.shortName}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation()
+                            setSyncingKeyId(keyProfile.id)
+                            try {
+                              await onSyncModels(keyProfile.id)
+                            } finally {
+                              setSyncingKeyId(null)
+                            }
+                          }}
+                          disabled={syncingKeyId === keyProfile.id}
+                          className="rounded-md p-1 text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-indigo-400 cursor-pointer disabled:opacity-50"
+                          title={`Sync live models from ${preset.shortName}`}
+                        >
+                          {syncingKeyId === keyProfile.id ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <RefreshCw className="h-3 w-3" />
+                          )}
+                        </button>
+                        {keyProfile.lastStatus === 'rate_limited' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-400">
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                            429
+                          </span>
+                        ) : keyProfile.lastStatus === 'ok' ? (
+                          <span className="h-2 w-2 rounded-full bg-emerald-400" title="Connected" />
+                        ) : keyProfile.lastStatus === 'error' ? (
+                          <span className="h-2 w-2 rounded-full bg-rose-400" title="Error" />
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div className="space-y-0.5">
+                      {modelIds.map((modelId) => {
+                        const presetMeta = preset.models.find((m) => m.id === modelId)
+                        const isSelected = isActiveKey && displayModel === modelId
+                        return (
+                          <button
+                            key={modelId}
+                            type="button"
+                            onClick={() => {
+                              onSelect(keyProfile.id, modelId)
+                              setOpen(false)
+                            }}
+                            className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition cursor-pointer ${
+                              isSelected
+                                ? 'bg-indigo-500/20 text-[var(--ux-text)] font-medium'
+                                : 'text-[var(--ux-text-secondary)] hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)]'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1 pr-2">
+                              <div className="truncate">
+                                {presetMeta?.label || modelId}
+                              </div>
+                              {presetMeta && (
+                                <div className="truncate font-mono text-[10px] text-[var(--ux-text-muted)]">
+                                  {modelId}
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {presetMeta?.reasoning && (
+                                <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-violet-400">
+                                  Think
+                                </span>
+                              )}
+                              {presetMeta?.free && (
+                                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-emerald-400">
+                                  Free
+                                </span>
+                              )}
+                              {isSelected && <Check className="h-3.5 w-3.5 text-indigo-400" />}
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )
+              })
+            )}
+          </div>
+
+          {activeKey && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                const trimmed = customModelInput.trim()
+                if (!trimmed) return
+                onSelect(activeKey.id, trimmed)
+                setCustomModelInput('')
+                setOpen(false)
+              }}
+              className="border-t border-[var(--ux-border)] px-3 py-2 flex items-center gap-2"
+            >
+              <input
+                type="text"
+                value={customModelInput}
+                onChange={(e) => setCustomModelInput(e.target.value)}
+                placeholder={`Custom model ID for ${activeKey.label}…`}
+                className="flex-1 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)] px-2.5 py-1.5 text-xs font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!customModelInput.trim()}
+                className="rounded-lg bg-indigo-500 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-600 disabled:opacity-40 cursor-pointer"
+              >
+                Use
+              </button>
+            </form>
+          )}
+
+          <div className="border-t border-[var(--ux-border)] p-2">
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false)
+                onOpenKeyVault()
+              }}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--ux-surface-hover)] px-3 py-2 text-xs font-semibold text-[var(--ux-text)] transition hover:bg-indigo-500 hover:text-white cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Manage / Add Free API Keys
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

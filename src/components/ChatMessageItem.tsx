@@ -1,0 +1,352 @@
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  Brain,
+  Check,
+  ChevronDown,
+  Copy,
+  FileText,
+  Pencil,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react'
+import { useState } from 'react'
+import { getProviderPreset } from '../config/providers'
+import { formatTokenCount } from '../lib/id'
+import type { ChatMessage } from '../types/chat'
+import { MarkdownRenderer } from './MarkdownRenderer'
+import { ProviderBadge } from './ProviderBadge'
+
+interface ChatMessageItemProps {
+  message: ChatMessage
+  showContextDivider: boolean
+  hasAlternateKey: boolean
+  isLastAssistant: boolean
+  onCopy: (text: string) => void
+  onEditUserMessage: (messageId: string, newContent: string) => void
+  onRegenerate: (messageId: string) => void
+  onRetryWithNextKey: (messageId: string) => void
+  onDelete: (messageId: string) => void
+  onInspectContext: () => void
+}
+
+export function ChatMessageItem({
+  message,
+  showContextDivider,
+  hasAlternateKey,
+  isLastAssistant,
+  onCopy,
+  onEditUserMessage,
+  onRegenerate,
+  onRetryWithNextKey,
+  onDelete,
+  onInspectContext,
+}: ChatMessageItemProps) {
+  const [copied, setCopied] = useState(false)
+  const [isEditing, setIsEditing] = useState(false)
+  const [draft, setDraft] = useState(message.content)
+  const [showReasoning, setShowReasoning] = useState(false)
+
+  const handleCopy = () => {
+    onCopy(message.content)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1800)
+  }
+
+  const handleSaveEdit = () => {
+    const trimmed = draft.trim()
+    if (trimmed) {
+      onEditUserMessage(message.id, trimmed)
+    }
+    setIsEditing(false)
+  }
+
+  const preset = message.providerId ? getProviderPreset(message.providerId) : null
+
+  return (
+    <div className="space-y-4 ultrax-animate-in">
+      {/* Context handoff divider when user switched API key or model */}
+      {showContextDivider && message.switchMeta && (
+        <div className="flex items-center gap-3 py-1">
+          <div className="h-px flex-1 bg-gradient-to-r from-transparent via-indigo-500/35 to-indigo-500/35" />
+          <button
+            type="button"
+            onClick={onInspectContext}
+            className="group inline-flex items-center gap-2 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-[11px] font-medium text-indigo-300 transition hover:border-indigo-400/60 hover:bg-indigo-500/20 cursor-pointer"
+            title="Click to inspect the exact context handed off"
+          >
+            <ArrowLeftRight className="h-3 w-3 text-indigo-400" />
+            <span>
+              Switched to{' '}
+              <strong className="font-semibold text-[var(--ux-text)]">
+                {message.switchMeta.toKeyLabel}
+              </strong>{' '}
+              <span className="font-mono text-[10px] opacity-80">
+                ({message.switchMeta.toModel})
+              </span>
+            </span>
+            <span className="hidden sm:inline text-indigo-400/70">·</span>
+            <span className="hidden sm:inline text-[10px] text-indigo-400">
+              {message.switchMeta.transferredMessages} msg (~
+              {formatTokenCount(message.switchMeta.estimatedTokens)} tok) transferred
+            </span>
+          </button>
+          <div className="h-px flex-1 bg-gradient-to-l from-transparent via-indigo-500/35 to-indigo-500/35" />
+        </div>
+      )}
+
+      {message.role === 'user' ? (
+        <div className="group flex flex-col items-end gap-1.5">
+          {/* Attachments */}
+          {message.attachments && message.attachments.length > 0 && (
+            <div className="flex max-w-[85%] flex-wrap justify-end gap-2">
+              {message.attachments.map((att) =>
+                att.kind === 'image' ? (
+                  <img
+                    key={att.id}
+                    src={att.data}
+                    alt={att.name}
+                    className="h-28 w-auto max-w-[220px] rounded-xl border border-[var(--ux-border-strong)] object-cover shadow-sm"
+                  />
+                ) : (
+                  <div
+                    key={att.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-xs text-[var(--ux-text-secondary)]"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-indigo-400" />
+                    <span className="max-w-[180px] truncate">{att.name}</span>
+                  </div>
+                ),
+              )}
+            </div>
+          )}
+
+          {isEditing ? (
+            <div className="w-full max-w-[85%] rounded-2xl border border-indigo-500/50 bg-[var(--ux-surface)] p-3 shadow-lg">
+              <textarea
+                autoFocus
+                rows={Math.min(8, Math.max(2, draft.split('\n').length))}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                className="w-full resize-none bg-transparent text-[0.95rem] leading-relaxed text-[var(--ux-text)] focus:outline-none"
+              />
+              <div className="mt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraft(message.content)
+                    setIsEditing(false)
+                  }}
+                  className="rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--ux-text-secondary)] hover:bg-[var(--ux-surface-hover)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveEdit}
+                  className="rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-600 cursor-pointer"
+                >
+                  Save & Resend
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="max-w-[85%] sm:max-w-[78%] rounded-3xl rounded-br-lg border border-[var(--ux-user-bubble-border)] bg-[var(--ux-user-bubble)] px-4.5 py-3 text-[0.95rem] leading-relaxed text-[var(--ux-text)] shadow-sm whitespace-pre-wrap break-words">
+              {message.content}
+            </div>
+          )}
+
+          {/* User hover actions */}
+          {!isEditing && (
+            <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="rounded-lg p-1.5 text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer"
+                title="Copy prompt"
+              >
+                {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft(message.content)
+                  setIsEditing(true)
+                }}
+                className="rounded-lg p-1.5 text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer"
+                title="Edit and resend"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onDelete(message.id)}
+                className="rounded-lg p-1.5 text-[var(--ux-text-muted)] transition hover:bg-rose-500/15 hover:text-rose-400 cursor-pointer"
+                title="Delete message"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Assistant message */
+        <div className="group flex items-start gap-3 sm:gap-4">
+          <div className="mt-0.5 shrink-0">
+            {message.providerId ? (
+              <ProviderBadge providerId={message.providerId} size="md" />
+            ) : (
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg ultrax-gradient-bg text-xs font-bold text-white">
+                U
+              </div>
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-2">
+            {/* Attribution line */}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+              <span className="font-semibold text-[var(--ux-text)]">
+                {message.keyLabel || preset?.name || 'Ultrax AI'}
+              </span>
+              {message.model && (
+                <span className="rounded-md bg-[var(--ux-surface)] border border-[var(--ux-border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ux-text-muted)]">
+                  {message.model}
+                </span>
+              )}
+              {message.isStreaming && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-medium text-indigo-400">
+                  <span className="h-1.5 w-1.5 rounded-full bg-indigo-400 animate-pulse" />
+                  Generating
+                </span>
+              )}
+            </div>
+
+            {/* Collapsible reasoning / thinking block */}
+            {message.reasoning && (
+              <div className="overflow-hidden rounded-xl border border-violet-500/25 bg-violet-500/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => setShowReasoning((v) => !v)}
+                  className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-violet-300 hover:bg-violet-500/10 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Brain className="h-3.5 w-3.5" />
+                    {message.isStreaming && !message.content ? 'Thinking…' : 'Thought process'}
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform ${showReasoning ? 'rotate-180' : ''}`}
+                  />
+                </button>
+                {showReasoning && (
+                  <div className="border-t border-violet-500/20 px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ux-text-secondary)] whitespace-pre-wrap font-mono">
+                    {message.reasoning}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Error state */}
+            {message.error ? (
+              <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 space-y-2.5">
+                <div className="flex items-start gap-2.5 text-sm text-rose-300">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-rose-200">
+                      {message.isRateLimit
+                        ? 'Rate limit / quota reached on this API key'
+                        : 'Request failed'}
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-rose-300/90 break-words">
+                      {message.error}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {hasAlternateKey && (
+                    <button
+                      type="button"
+                      onClick={() => onRetryWithNextKey(message.id)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-600 cursor-pointer"
+                    >
+                      <ArrowLeftRight className="h-3.5 w-3.5" />
+                      Switch key & continue with full context
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onRegenerate(message.id)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-[var(--ux-surface)] px-3 py-1.5 text-xs font-medium text-[var(--ux-text)] transition hover:bg-[var(--ux-surface-hover)] cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Retry same key
+                  </button>
+                </div>
+              </div>
+            ) : message.isStreaming && !message.content && !message.reasoning ? (
+              <div className="flex items-center gap-1.5 py-2">
+                <span className="h-2 w-2 rounded-full bg-indigo-400 ultrax-dot" />
+                <span className="h-2 w-2 rounded-full bg-violet-400 ultrax-dot" />
+                <span className="h-2 w-2 rounded-full bg-cyan-400 ultrax-dot" />
+              </div>
+            ) : (
+              <MarkdownRenderer content={message.content} isStreaming={message.isStreaming} />
+            )}
+
+            {/* Assistant footer actions */}
+            {!message.isStreaming && !message.error && (
+              <div
+                className={`flex flex-wrap items-center gap-1 pt-0.5 transition ${
+                  isLastAssistant ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer"
+                  title="Copy response"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      <span className="text-emerald-400">Copied</span>
+                    </>
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRegenerate(message.id)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer"
+                  title="Regenerate with active model"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Regenerate</span>
+                </button>
+                {hasAlternateKey && (
+                  <button
+                    type="button"
+                    onClick={() => onRetryWithNextKey(message.id)}
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--ux-text-muted)] transition hover:bg-indigo-500/15 hover:text-indigo-400 cursor-pointer"
+                    title="Ask your next API key / AI to answer this turn with full context"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Ask another AI</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onDelete(message.id)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--ux-text-muted)] transition hover:bg-rose-500/15 hover:text-rose-400 cursor-pointer"
+                  title="Delete message"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

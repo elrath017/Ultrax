@@ -1,0 +1,944 @@
+import {
+  ArrowLeftRight,
+  Download,
+  Menu,
+  MessageSquarePlus,
+  PanelLeftOpen,
+} from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChatMessageItem } from './components/ChatMessageItem'
+import { Composer } from './components/Composer'
+import { ContextInspectorDrawer } from './components/ContextInspectorDrawer'
+import { KeyVaultModal } from './components/KeyVaultModal'
+import { ModelSwitcher } from './components/ModelSwitcher'
+import { SettingsModal } from './components/SettingsModal'
+import { Sidebar } from './components/Sidebar'
+import { WelcomeScreen } from './components/WelcomeScreen'
+import { getProviderPreset } from './config/providers'
+import { fetchProviderModels, ProviderApiError, sendChatCompletion } from './lib/aiClient'
+import { prepareContextPayload } from './lib/contextHandoff'
+import { deriveChatTitle, formatTokenCount, generateId } from './lib/id'
+import {
+  buildExportBundle,
+  DEFAULT_SETTINGS,
+  exportConversationAsMarkdown,
+  loadActiveChatId,
+  loadActiveKeyId,
+  loadConversations,
+  loadKeyProfiles,
+  loadSettings,
+  saveActiveChatId,
+  saveActiveKeyId,
+  saveConversations,
+  saveKeyProfiles,
+  saveSettings,
+  triggerFileDownload,
+} from './lib/storage'
+import type {
+  ApiKeyProfile,
+  AppSettings,
+  Attachment,
+  ChatMessage,
+  Conversation,
+  ExportBundle,
+  HandoffMode,
+  ProviderId,
+  SwitchContextMeta,
+} from './types/chat'
+
+function createEmptyConversation(activeKey?: ApiKeyProfile | null, model?: string): Conversation {
+  const now = Date.now()
+  return {
+    id: generateId('chat'),
+    title: 'New chat',
+    messages: [],
+    systemPrompt: '',
+    pinned: false,
+    createdAt: now,
+    updatedAt: now,
+    activeKeyProfileId: activeKey?.id,
+    activeModel: model || activeKey?.defaultModel,
+  }
+}
+
+export function App() {
+  const [keyProfiles, setKeyProfiles] = useState<ApiKeyProfile[]>(() => loadKeyProfiles())
+  const [conversations, setConversations] = useState<Conversation[]>(() => loadConversations())
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings())
+  const [activeChatId, setActiveChatId] = useState<string | null>(() => loadActiveChatId())
+  const [activeKeyId, setActiveKeyId] = useState<string | null>(() => loadActiveKeyId())
+  const [activeModel, setActiveModel] = useState<string>('')
+
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+  )
+  const [keyVaultOpen, setKeyVaultOpen] = useState(false)
+  const [keyVaultPreselect, setKeyVaultPreselect] = useState<ProviderId | undefined>(undefined)
+  const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+  const [isGenerating, setIsGenerating] = useState(false)
+
+  const abortControllerRef = useRef<AbortController | null>(null)
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const bottomAnchorRef = useRef<HTMLDivElement>(null)
+  const shouldAutoScrollRef = useRef(true)
+
+  const enabledKeys = useMemo(() => keyProfiles.filter((k) => k.enabled), [keyProfiles])
+
+  const activeKey = useMemo(() => {
+    if (enabledKeys.length === 0) return null
+    return enabledKeys.find((k) => k.id === activeKeyId) ?? enabledKeys[0]
+  }, [enabledKeys, activeKeyId])
+
+  const activeConversation = useMemo(() => {
+    if (!activeChatId) return null
+    return conversations.find((c) => c.id === activeChatId) ?? null
+  }, [conversations, activeChatId])
+
+  const resolvedModel = activeModel || activeKey?.defaultModel || ''
+
+  const contextStats = useMemo(() => {
+    if (!activeConversation || !activeKey) return null
+    return prepareContextPayload(activeConversation, activeKey, resolvedModel, settings)
+  }, [activeConversation, activeKey, resolvedModel, settings])
+
+  const showToast = useCallback((message: string) => {
+    setToast(message)
+    window.setTimeout(() => {
+      setToast((prev) => (prev === message ? null : prev))
+    }, 2800)
+  }, [])
+
+  // Sync theme class on <html>
+  useEffect(() => {
+    const root = document.documentElement
+    if (settings.theme === 'dark') {
+      root.classList.add('dark')
+    } else {
+      root.classList.remove('dark')
+    }
+  }, [settings.theme])
+
+  // Persist to localStorage
+  useEffect(() => {
+    saveConversations(conversations)
+  }, [conversations])
+
+  useEffect(() => {
+    saveKeyProfiles(keyProfiles)
+  }, [keyProfiles])
+
+  useEffect(() => {
+    saveSettings(settings)
+  }, [settings])
+
+  useEffect(() => {
+    saveActiveChatId(activeChatId)
+  }, [activeChatId])
+
+  useEffect(() => {
+    saveActiveKeyId(activeKey?.id ?? null)
+  }, [activeKey])
+
+  // Keep activeModel synced when activeKey changes initially
+  useEffect(() => {
+    if (activeKey && !activeModel) {
+      setActiveModel(activeKey.defaultModel)
+    }
+  }, [activeKey, activeModel])
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        handleNewChat()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
+
+  // Auto-scroll chat canvas when streaming
+  useEffect(() => {
+    if (shouldAutoScrollRef.current) {
+      bottomAnchorRef.current?.scrollIntoView({ behavior: isGenerating ? 'auto' : 'smooth' })
+    }
+  }, [activeConversation?.messages, isGenerating])
+
+  const handleChatScroll = () => {
+    const el = scrollContainerRef.current
+    if (!el) return
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    shouldAutoScrollRef.current = distanceFromBottom < 140
+  }
+
+  const updateConversation = useCallback(
+    (chatId: string, updater: (conv: Conversation) => Conversation) => {
+      setConversations((prev) => {
+        const next = prev.map((c) => (c.id === chatId ? updater(c) : c))
+        return next.sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+          return b.updatedAt - a.updatedAt
+        })
+      })
+    },
+    [],
+  )
+
+  const handleNewChat = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
+      setIsGenerating(false)
+    }
+    const fresh = createEmptyConversation(activeKey, resolvedModel)
+    setConversations((prev) => [fresh, ...prev])
+    setActiveChatId(fresh.id)
+    shouldAutoScrollRef.current = true
+  }, [activeKey, resolvedModel])
+
+  const handleSelectChat = useCallback(
+    (id: string) => {
+      setActiveChatId(id)
+      const target = conversations.find((c) => c.id === id)
+      if (target) {
+        if (target.activeKeyProfileId && enabledKeys.some((k) => k.id === target.activeKeyProfileId)) {
+          setActiveKeyId(target.activeKeyProfileId)
+        }
+        if (target.activeModel) {
+          setActiveModel(target.activeModel)
+        }
+      }
+      shouldAutoScrollRef.current = true
+    },
+    [conversations, enabledKeys],
+  )
+
+  const handleSelectKeyAndModel = useCallback(
+    (keyId: string, model: string) => {
+      const targetKey = keyProfiles.find((k) => k.id === keyId)
+      if (!targetKey) return
+
+      const switching =
+        keyId !== activeKey?.id || model !== resolvedModel
+
+      setActiveKeyId(keyId)
+      setActiveModel(model)
+
+      if (activeConversation) {
+        updateConversation(activeConversation.id, (c) => ({
+          ...c,
+          activeKeyProfileId: keyId,
+          activeModel: model,
+        }))
+        if (switching && activeConversation.messages.some((m) => m.role === 'assistant')) {
+          const preset = getProviderPreset(targetKey.providerId)
+          showToast(
+            `Switched to ${targetKey.label} (${model}) — full context ready (${preset.shortName})`,
+          )
+        }
+      }
+    },
+    [keyProfiles, activeKey, resolvedModel, activeConversation, updateConversation, showToast],
+  )
+
+  const handleSaveKey = useCallback(
+    (profile: ApiKeyProfile) => {
+      setKeyProfiles((prev) => {
+        const exists = prev.some((k) => k.id === profile.id)
+        if (exists) return prev.map((k) => (k.id === profile.id ? profile : k))
+        return [...prev, profile]
+      })
+      if (!activeKeyId || keyProfiles.length === 0) {
+        setActiveKeyId(profile.id)
+        setActiveModel(profile.defaultModel)
+      }
+    },
+    [activeKeyId, keyProfiles.length],
+  )
+
+  const handleDeleteKey = useCallback(
+    (id: string) => {
+      setKeyProfiles((prev) => prev.filter((k) => k.id !== id))
+      if (activeKeyId === id) {
+        const remaining = keyProfiles.filter((k) => k.id !== id && k.enabled)
+        setActiveKeyId(remaining[0]?.id ?? null)
+        setActiveModel(remaining[0]?.defaultModel ?? '')
+      }
+    },
+    [activeKeyId, keyProfiles],
+  )
+
+  const handleToggleKey = useCallback((id: string) => {
+    setKeyProfiles((prev) => prev.map((k) => (k.id === id ? { ...k, enabled: !k.enabled } : k)))
+  }, [])
+
+  const handleSyncModels = useCallback(
+    async (keyId: string) => {
+      const target = keyProfiles.find((k) => k.id === keyId)
+      if (!target) return
+      try {
+        const models = await fetchProviderModels(target, settings.preferLocalProxy)
+        setKeyProfiles((prev) =>
+          prev.map((k) =>
+            k.id === keyId
+              ? {
+                  ...k,
+                  customModels: models.slice(0, 60),
+                  lastStatus: 'ok',
+                  lastError: undefined,
+                }
+              : k,
+          ),
+        )
+        showToast(`Synced ${models.length} live model(s) from ${target.label}`)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to sync models'
+        showToast(message)
+      }
+    },
+    [keyProfiles, settings.preferLocalProxy, showToast],
+  )
+
+  const getNextFallbackKey = useCallback(
+    (excludeIds: string[]): ApiKeyProfile | null => {
+      const candidates = enabledKeys.filter((k) => !excludeIds.includes(k.id))
+      if (candidates.length === 0) return null
+      const healthy = candidates.find((k) => k.lastStatus !== 'rate_limited' && k.lastStatus !== 'error')
+      return healthy ?? candidates[0]
+    },
+    [enabledKeys],
+  )
+
+  /**
+   * Core generation runner: computes exact context handoff metadata when switching
+   * providers/keys/models, streams response into assistant bubble, and optionally
+   * auto-falls back to the next enabled key if HTTP 429 rate limit occurs.
+   */
+  const runGeneration = useCallback(
+    async (
+      convSnapshot: Conversation,
+      targetKey: ApiKeyProfile,
+      targetModel: string,
+      assistantMsgId: string,
+      triedKeyIds: string[] = [],
+    ) => {
+      const payload = prepareContextPayload(convSnapshot, targetKey, targetModel, settings)
+
+      // Determine whether this turn represents a switch from the last assistant turn
+      const priorAssistants = convSnapshot.messages.filter(
+        (m) => m.role === 'assistant' && !m.error && m.id !== assistantMsgId,
+      )
+      const lastAssistant = priorAssistants[priorAssistants.length - 1]
+      const isModelSwitch =
+        Boolean(lastAssistant) &&
+        (lastAssistant.keyProfileId !== targetKey.id ||
+          lastAssistant.providerId !== targetKey.providerId ||
+          lastAssistant.model !== targetModel)
+
+      const switchMeta: SwitchContextMeta | undefined = isModelSwitch
+        ? {
+            fromKeyLabel: lastAssistant.keyLabel,
+            fromProviderId: lastAssistant.providerId,
+            fromModel: lastAssistant.model,
+            toKeyLabel: targetKey.label,
+            toProviderId: targetKey.providerId,
+            toModel: targetModel,
+            transferredMessages: payload.includedCount,
+            estimatedTokens: payload.estimatedTokens,
+            mode: payload.mode,
+            timestamp: Date.now(),
+          }
+        : undefined
+
+      const placeholder: ChatMessage = {
+        id: assistantMsgId,
+        role: 'assistant',
+        content: '',
+        reasoning: '',
+        timestamp: Date.now(),
+        providerId: targetKey.providerId,
+        keyProfileId: targetKey.id,
+        keyLabel: targetKey.label,
+        model: targetModel,
+        switchMeta,
+        isStreaming: true,
+        error: undefined,
+        isRateLimit: false,
+      }
+
+      updateConversation(convSnapshot.id, (c) => {
+        const exists = c.messages.some((m) => m.id === assistantMsgId)
+        return {
+          ...c,
+          updatedAt: Date.now(),
+          activeKeyProfileId: targetKey.id,
+          activeModel: targetModel,
+          messages: exists
+            ? c.messages.map((m) => (m.id === assistantMsgId ? placeholder : m))
+            : [...c.messages, placeholder],
+        }
+      })
+
+      const controller = new AbortController()
+      abortControllerRef.current = controller
+      setIsGenerating(true)
+      shouldAutoScrollRef.current = true
+
+      try {
+        const result = await sendChatCompletion({
+          profile: targetKey,
+          model: targetModel,
+          payload,
+          temperature: settings.temperature,
+          streaming: settings.streaming,
+          preferLocalProxy: settings.preferLocalProxy,
+          signal: controller.signal,
+          callbacks: {
+            onChunk: (fullText, fullReasoning) => {
+              updateConversation(convSnapshot.id, (c) => ({
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id === assistantMsgId
+                    ? { ...m, content: fullText, reasoning: fullReasoning, isStreaming: true }
+                    : m,
+                ),
+              }))
+            },
+          },
+        })
+
+        updateConversation(convSnapshot.id, (c) => ({
+          ...c,
+          updatedAt: Date.now(),
+          messages: c.messages.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  content: result.content || '(Empty response)',
+                  reasoning: result.reasoning,
+                  isStreaming: false,
+                }
+              : m,
+          ),
+        }))
+
+        setKeyProfiles((prev) =>
+          prev.map((k) =>
+            k.id === targetKey.id
+              ? { ...k, lastStatus: 'ok', lastError: undefined, lastUsedAt: Date.now() }
+              : k,
+          ),
+        )
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          updateConversation(convSnapshot.id, (c) => ({
+            ...c,
+            messages: c.messages.map((m) =>
+              m.id === assistantMsgId ? { ...m, isStreaming: false } : m,
+            ),
+          }))
+          return
+        }
+
+        const isRateLimit = err instanceof ProviderApiError ? err.isRateLimit : false
+        const status = err instanceof ProviderApiError ? err.status : undefined
+        const errorMsg = err instanceof Error ? err.message : 'Request failed'
+
+        setKeyProfiles((prev) =>
+          prev.map((k) =>
+            k.id === targetKey.id
+              ? {
+                  ...k,
+                  lastStatus: isRateLimit ? 'rate_limited' : 'error',
+                  lastError: errorMsg,
+                }
+              : k,
+          ),
+        )
+
+        // Auto-fallback to next enabled key if rate-limited!
+        const nextTried = [...triedKeyIds, targetKey.id]
+        if (isRateLimit && settings.autoFallbackOnRateLimit) {
+          const fallback = getNextFallbackKey(nextTried)
+          if (fallback) {
+            showToast(
+              `${targetKey.label} hit rate limit — handing context to ${fallback.label}`,
+            )
+            setActiveKeyId(fallback.id)
+            setActiveModel(fallback.defaultModel)
+            await runGeneration(
+              convSnapshot,
+              fallback,
+              fallback.defaultModel,
+              assistantMsgId,
+              nextTried,
+            )
+            return
+          }
+        }
+
+        updateConversation(convSnapshot.id, (c) => ({
+          ...c,
+          messages: c.messages.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  isStreaming: false,
+                  error: errorMsg,
+                  errorStatus: status,
+                  isRateLimit,
+                }
+              : m,
+          ),
+        }))
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null
+          setIsGenerating(false)
+        }
+      }
+    },
+    [settings, updateConversation, getNextFallbackKey, showToast],
+  )
+
+  const handleSend = useCallback(
+    async (content: string, attachments: Attachment[]) => {
+      if (!activeKey) {
+        setKeyVaultOpen(true)
+        return
+      }
+      const now = Date.now()
+      const userMsg: ChatMessage = {
+        id: generateId('msg'),
+        role: 'user',
+        content,
+        attachments: attachments.length > 0 ? attachments : undefined,
+        timestamp: now,
+      }
+
+      let targetConv: Conversation
+      if (activeConversation) {
+        targetConv = {
+          ...activeConversation,
+          title:
+            activeConversation.messages.length === 0
+              ? deriveChatTitle(content || attachments[0]?.name || 'New chat')
+              : activeConversation.title,
+          messages: [...activeConversation.messages, userMsg],
+          updatedAt: now,
+          activeKeyProfileId: activeKey.id,
+          activeModel: resolvedModel,
+        }
+        setConversations((prev) => [
+          targetConv,
+          ...prev.filter((c) => c.id !== targetConv.id),
+        ])
+      } else {
+        targetConv = {
+          id: generateId('chat'),
+          title: deriveChatTitle(content || attachments[0]?.name || 'New chat'),
+          messages: [userMsg],
+          systemPrompt: '',
+          pinned: false,
+          createdAt: now,
+          updatedAt: now,
+          activeKeyProfileId: activeKey.id,
+          activeModel: resolvedModel,
+        }
+        setConversations((prev) => [targetConv, ...prev])
+        setActiveChatId(targetConv.id)
+      }
+
+      const assistantMsgId = generateId('msg')
+      await runGeneration(targetConv, activeKey, resolvedModel, assistantMsgId)
+    },
+    [activeKey, activeConversation, resolvedModel, runGeneration],
+  )
+
+  const handleStop = useCallback(() => {
+    abortControllerRef.current?.abort()
+    abortControllerRef.current = null
+    setIsGenerating(false)
+  }, [])
+
+  const handleEditUserMessage = useCallback(
+    async (messageId: string, newContent: string) => {
+      if (!activeConversation || !activeKey || isGenerating) return
+      const idx = activeConversation.messages.findIndex((m) => m.id === messageId)
+      if (idx === -1) return
+
+      const truncated = activeConversation.messages.slice(0, idx + 1).map((m) =>
+        m.id === messageId ? { ...m, content: newContent, timestamp: Date.now() } : m,
+      )
+      const updatedConv: Conversation = {
+        ...activeConversation,
+        messages: truncated,
+        updatedAt: Date.now(),
+      }
+      setConversations((prev) => [updatedConv, ...prev.filter((c) => c.id !== updatedConv.id)])
+      await runGeneration(updatedConv, activeKey, resolvedModel, generateId('msg'))
+    },
+    [activeConversation, activeKey, isGenerating, resolvedModel, runGeneration],
+  )
+
+  const handleRegenerate = useCallback(
+    async (assistantMsgId: string, overrideKey?: ApiKeyProfile) => {
+      if (!activeConversation || isGenerating) return
+      const keyToUse = overrideKey ?? activeKey
+      if (!keyToUse) return
+      const modelToUse = overrideKey ? overrideKey.defaultModel : resolvedModel
+
+      const idx = activeConversation.messages.findIndex((m) => m.id === assistantMsgId)
+      if (idx === -1) return
+
+      // Keep everything strictly before this assistant turn
+      const historyBefore = activeConversation.messages.slice(0, idx)
+      const convSnapshot: Conversation = {
+        ...activeConversation,
+        messages: historyBefore,
+        updatedAt: Date.now(),
+      }
+
+      if (overrideKey) {
+        setActiveKeyId(overrideKey.id)
+        setActiveModel(modelToUse)
+        showToast(`Switched to ${overrideKey.label} (${modelToUse}) with full context`)
+      }
+
+      await runGeneration(convSnapshot, keyToUse, modelToUse, assistantMsgId)
+    },
+    [activeConversation, isGenerating, activeKey, resolvedModel, runGeneration, showToast],
+  )
+
+  const handleRetryWithNextKey = useCallback(
+    async (assistantMsgId: string) => {
+      if (!activeConversation) return
+      const msg = activeConversation.messages.find((m) => m.id === assistantMsgId)
+      const excludeId = msg?.keyProfileId ?? activeKey?.id
+      const nextKey = getNextFallbackKey(excludeId ? [excludeId] : [])
+      if (!nextKey) {
+        setKeyVaultOpen(true)
+        return
+      }
+      await handleRegenerate(assistantMsgId, nextKey)
+    },
+    [activeConversation, activeKey, getNextFallbackKey, handleRegenerate],
+  )
+
+  const handleDeleteMessage = useCallback(
+    (messageId: string) => {
+      if (!activeConversation) return
+      updateConversation(activeConversation.id, (c) => ({
+        ...c,
+        messages: c.messages.filter((m) => m.id !== messageId),
+      }))
+    },
+    [activeConversation, updateConversation],
+  )
+
+  const handleDeleteChat = useCallback(
+    (id: string) => {
+      setConversations((prev) => prev.filter((c) => c.id !== id))
+      if (activeChatId === id) {
+        setActiveChatId(null)
+      }
+    },
+    [activeChatId],
+  )
+
+  const handleExportChat = useCallback(
+    (id: string) => {
+      const conv = conversations.find((c) => c.id === id)
+      if (!conv) return
+      const md = exportConversationAsMarkdown(conv)
+      const safeName = conv.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'chat'
+      triggerFileDownload(md, `ultrax-${safeName}.md`, 'text/markdown;charset=utf-8')
+      showToast('Exported conversation as Markdown')
+    },
+    [conversations, showToast],
+  )
+
+  const handleExportAll = useCallback(
+    (includeKeys: boolean) => {
+      const bundle = buildExportBundle(conversations, settings, keyProfiles, includeKeys)
+      triggerFileDownload(
+        JSON.stringify(bundle, null, 2),
+        `ultrax-backup-${new Date().toISOString().slice(0, 10)}.json`,
+        'application/json',
+      )
+      showToast('Backup exported')
+    },
+    [conversations, settings, keyProfiles, showToast],
+  )
+
+  const handleImportAll = useCallback(
+    (bundle: ExportBundle) => {
+      setConversations((prev) => {
+        const existingIds = new Set(prev.map((c) => c.id))
+        const incoming = bundle.conversations.filter((c) => !existingIds.has(c.id))
+        return [...incoming, ...prev].sort((a, b) => b.updatedAt - a.updatedAt)
+      })
+      if (bundle.keyProfiles && Array.isArray(bundle.keyProfiles)) {
+        setKeyProfiles((prev) => {
+          const existingIds = new Set(prev.map((k) => k.id))
+          return [...prev, ...bundle.keyProfiles!.filter((k) => !existingIds.has(k.id))]
+        })
+      }
+      if (bundle.settings) {
+        setSettings((prev) => ({ ...prev, ...bundle.settings }))
+      }
+      showToast('Backup imported successfully')
+    },
+    [showToast],
+  )
+
+  const handleClearAllData = useCallback(() => {
+    setConversations([])
+    setKeyProfiles([])
+    setSettings(DEFAULT_SETTINGS)
+    setActiveChatId(null)
+    setActiveKeyId(null)
+    setActiveModel('')
+    localStorage.clear()
+    showToast('All local Ultrax data cleared')
+  }, [showToast])
+
+  const lastAssistantId = useMemo(() => {
+    if (!activeConversation) return null
+    for (let i = activeConversation.messages.length - 1; i >= 0; i--) {
+      if (activeConversation.messages[i].role === 'assistant') {
+        return activeConversation.messages[i].id
+      }
+    }
+    return null
+  }, [activeConversation])
+
+  const hasAlternateKey = enabledKeys.length > 1
+
+  return (
+    <div className="flex h-full w-full overflow-hidden bg-[var(--ux-bg)] text-[var(--ux-text)]">
+      {/* Sidebar */}
+      <Sidebar
+        conversations={conversations}
+        activeChatId={activeChatId}
+        isOpen={sidebarOpen}
+        theme={settings.theme}
+        enabledKeyCount={enabledKeys.length}
+        onCloseMobile={() => setSidebarOpen(false)}
+        onNewChat={handleNewChat}
+        onSelectChat={handleSelectChat}
+        onRenameChat={(id, title) =>
+          updateConversation(id, (c) => ({ ...c, title, updatedAt: Date.now() }))
+        }
+        onTogglePin={(id) =>
+          updateConversation(id, (c) => ({ ...c, pinned: !c.pinned }))
+        }
+        onExportChat={handleExportChat}
+        onDeleteChat={handleDeleteChat}
+        onOpenKeyVault={() => {
+          setKeyVaultPreselect(undefined)
+          setKeyVaultOpen(true)
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onToggleTheme={() =>
+          setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))
+        }
+      />
+
+      {/* Main chat pane */}
+      <main className="relative flex min-w-0 flex-1 flex-col">
+        {/* Top bar */}
+        <header className="relative z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--ux-border)] bg-[var(--ux-bg)]/85 px-3 sm:px-4 backdrop-blur-md">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((v) => !v)}
+              className={`${
+                sidebarOpen ? 'flex lg:hidden' : 'flex'
+              } h-9 w-9 items-center justify-center rounded-xl text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer shrink-0`}
+              title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+            >
+              {sidebarOpen ? (
+                <Menu className="h-4.5 w-4.5" />
+              ) : (
+                <PanelLeftOpen className="h-4.5 w-4.5" />
+              )}
+            </button>
+
+            <ModelSwitcher
+              keyProfiles={keyProfiles}
+              activeKeyId={activeKey?.id ?? null}
+              activeModel={resolvedModel}
+              hasMessages={Boolean(activeConversation?.messages.length)}
+              onSelect={handleSelectKeyAndModel}
+              onSyncModels={handleSyncModels}
+              onOpenKeyVault={() => {
+                setKeyVaultPreselect(undefined)
+                setKeyVaultOpen(true)
+              }}
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Context Handoff Inspector trigger */}
+            <button
+              type="button"
+              onClick={() => setInspectorOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ux-text-secondary)] transition hover:border-indigo-500/40 hover:text-[var(--ux-text)] cursor-pointer"
+              title="Inspect transferred context & system prompt"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5 text-indigo-400" />
+              <span className="hidden sm:inline">Context</span>
+              {contextStats && contextStats.totalCount > 0 && (
+                <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-400">
+                  {contextStats.includedCount} · ~{formatTokenCount(contextStats.estimatedTokens)}
+                </span>
+              )}
+            </button>
+
+            {activeConversation && activeConversation.messages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleExportChat(activeConversation.id)}
+                className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer"
+                title="Export chat as Markdown"
+              >
+                <Download className="h-4 w-4" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleNewChat}
+              className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer lg:hidden"
+              title="New chat"
+            >
+              <MessageSquarePlus className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Scrollable chat area */}
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleChatScroll}
+          className="flex flex-1 flex-col overflow-y-auto"
+        >
+          {!activeConversation || activeConversation.messages.length === 0 ? (
+            <WelcomeScreen
+              hasKeys={enabledKeys.length > 0}
+              onQuickPrompt={(prompt) => handleSend(prompt, [])}
+              onOpenKeyVault={(providerId) => {
+                setKeyVaultPreselect(providerId)
+                setKeyVaultOpen(true)
+              }}
+            />
+          ) : (
+            <div className="mx-auto w-full max-w-3xl flex-1 px-4 sm:px-6 py-6 space-y-6">
+              {activeConversation.messages.map((msg) => (
+                <ChatMessageItem
+                  key={msg.id}
+                  message={msg}
+                  showContextDivider={settings.showContextDividers}
+                  hasAlternateKey={hasAlternateKey}
+                  isLastAssistant={msg.id === lastAssistantId}
+                  onCopy={(text) => {
+                    navigator.clipboard?.writeText(text)
+                    showToast('Copied to clipboard')
+                  }}
+                  onEditUserMessage={handleEditUserMessage}
+                  onRegenerate={(id) => handleRegenerate(id)}
+                  onRetryWithNextKey={handleRetryWithNextKey}
+                  onDelete={handleDeleteMessage}
+                  onInspectContext={() => setInspectorOpen(true)}
+                />
+              ))}
+              <div ref={bottomAnchorRef} className="h-2" />
+            </div>
+          )}
+        </div>
+
+        {/* Composer */}
+        <Composer
+          activeKey={activeKey}
+          activeModel={resolvedModel}
+          handoffMode={settings.handoffMode}
+          isGenerating={isGenerating}
+          hasMessages={Boolean(activeConversation?.messages.length)}
+          onSend={handleSend}
+          onStop={handleStop}
+          onOpenKeyVault={() => {
+            setKeyVaultPreselect(undefined)
+            setKeyVaultOpen(true)
+          }}
+          onInspectContext={() => setInspectorOpen(true)}
+        />
+
+        {/* Floating toast notification */}
+        {toast && (
+          <div className="pointer-events-none fixed bottom-28 left-1/2 z-50 -translate-x-1/2 rounded-full border border-indigo-500/35 bg-[var(--ux-surface-elevated)] px-4 py-2 text-xs font-medium text-[var(--ux-text)] shadow-xl ultrax-animate-in">
+            {toast}
+          </div>
+        )}
+      </main>
+
+      {/* Modals & Drawers */}
+      <KeyVaultModal
+        isOpen={keyVaultOpen}
+        initialProviderId={keyVaultPreselect}
+        keyProfiles={keyProfiles}
+        activeKeyId={activeKey?.id ?? null}
+        preferLocalProxy={settings.preferLocalProxy}
+        onClose={() => {
+          setKeyVaultOpen(false)
+          setKeyVaultPreselect(undefined)
+        }}
+        onSaveKey={handleSaveKey}
+        onDeleteKey={handleDeleteKey}
+        onToggleKey={handleToggleKey}
+        onSetActiveKey={(id) => {
+          const target = keyProfiles.find((k) => k.id === id)
+          if (target) {
+            handleSelectKeyAndModel(id, target.defaultModel)
+          }
+          setKeyVaultOpen(false)
+        }}
+      />
+
+      <ContextInspectorDrawer
+        isOpen={inspectorOpen}
+        conversation={activeConversation}
+        activeKey={activeKey}
+        activeModel={resolvedModel}
+        settings={settings}
+        onClose={() => setInspectorOpen(false)}
+        onUpdateHandoffMode={(mode: HandoffMode) =>
+          setSettings((s) => ({ ...s, handoffMode: mode }))
+        }
+        onUpdateChatSystemPrompt={(prompt) => {
+          if (!activeConversation) return
+          updateConversation(activeConversation.id, (c) => ({ ...c, systemPrompt: prompt }))
+        }}
+        onUpdateRollingSummary={(summary) => {
+          if (!activeConversation) return
+          updateConversation(activeConversation.id, (c) => ({ ...c, rollingSummary: summary }))
+        }}
+      />
+
+      <SettingsModal
+        isOpen={settingsOpen}
+        settings={settings}
+        onClose={() => setSettingsOpen(false)}
+        onChange={setSettings}
+        onExportAll={handleExportAll}
+        onImportAll={handleImportAll}
+        onClearAllData={handleClearAllData}
+      />
+    </div>
+  )
+}
+
+export default App
