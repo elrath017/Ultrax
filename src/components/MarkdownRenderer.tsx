@@ -1,8 +1,195 @@
+import 'katex/dist/contrib/mhchem.mjs'
 import { Check, Copy, Terminal } from 'lucide-react'
-import { isValidElement, useState, type ReactNode } from 'react'
+import { isValidElement, useMemo, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
+import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
+
+/** Common LaTeX shorthand macros that models sometimes emit without defining. */
+const KATEX_MACROS: Record<string, string> = {
+  '\\R': '\\mathbb{R}',
+  '\\N': '\\mathbb{N}',
+  '\\Z': '\\mathbb{Z}',
+  '\\Q': '\\mathbb{Q}',
+  '\\C': '\\mathbb{C}',
+}
+
+/**
+ * Rewrites top-level LaTeX environments that KaTeX expects in their
+ * math-mode equivalents (`align` -> `aligned`, `gather` -> `gathered`).
+ */
+function normalizeLatexEnvironments(expr: string): string {
+  return expr
+    .replace(/\\begin\{align\*?\}/g, '\\begin{aligned}')
+    .replace(/\\end\{align\*?\}/g, '\\end{aligned}')
+    .replace(/\\begin\{eqnarray\*?\}/g, '\\begin{aligned}')
+    .replace(/\\end\{eqnarray\*?\}/g, '\\end{aligned}')
+    .replace(/\\begin\{gather\*?\}/g, '\\begin{gathered}')
+    .replace(/\\end\{gather\*?\}/g, '\\end{gathered}')
+}
+
+/**
+ * Escapes likely currency dollar signs on a single non-code line so prose like
+ * "costs $5 and $10" or "$1,200/month vs $2,400/month" is not misread as math,
+ * while preserving genuine inline math like "$54,872$", "$2$", and "$1^3=1$".
+ */
+function escapeCurrencyDollarsOnLine(line: string): string {
+  // Don't touch lines with display-math markers
+  if (!line.includes('$')) return line
+
+  let out = ''
+  let i = 0
+  const len = line.length
+
+  while (i < len) {
+    // Keep already-escaped \$ untouched
+    if (line[i] === '\\' && i + 1 < len && line[i + 1] === '$') {
+      out += '\\$'
+      i += 2
+      continue
+    }
+
+    // Preserve $$...$$ display math spans verbatim
+    if (line[i] === '$' && line[i + 1] === '$') {
+      const closeIdx = line.indexOf('$$', i + 2)
+      if (closeIdx !== -1) {
+        out += line.slice(i, closeIdx + 2)
+        i = closeIdx + 2
+        continue
+      }
+      out += '$$'
+      i += 2
+      continue
+    }
+
+    if (line[i] === '$') {
+      // Find next unescaped single $
+      let closeIdx = -1
+      for (let j = i + 1; j < len; j++) {
+        if (line[j] === '\\' && j + 1 < len) {
+          j++
+          continue
+        }
+        if (line[j] === '$') {
+          closeIdx = j
+          break
+        }
+      }
+
+      if (closeIdx === -1) {
+        out += '$'
+        i++
+        continue
+      }
+
+      const inner = line.slice(i + 1, closeIdx)
+      const hasLatexSyntax = /[\\^_={}<>+\-*]/.test(inner)
+      const startsWithPrice = /^\d[\d,]*(?:\.\d+)?(?:\s*[KMBkmb])?/.test(inner)
+      const looksLikeProseBetweenPrices =
+        !hasLatexSyntax &&
+        startsWithPrice &&
+        (/^\d[\d,]*(?:\.\d+)?(?:\s*[KMBkmb])?(?:\/[a-zA-Z]+)?\s+[a-zA-Z]{2,}/.test(inner) ||
+          /^\d[\d,]*(?:\.\d+)?(?:\s*[KMBkmb])?(?:\/[a-zA-Z]+)?\s*[-–—/,;]\s*$/.test(inner) ||
+          /\s$/.test(inner))
+
+      const hasLeadingSpace = /^\s/.test(inner)
+
+      if (looksLikeProseBetweenPrices || hasLeadingSpace) {
+        out += '\\$'
+        i++
+        continue
+      }
+
+      // Genuine inline math span
+      out += `$${normalizeLatexEnvironments(inner)}$`
+      i = closeIdx + 1
+      continue
+    }
+
+    out += line[i]
+    i++
+  }
+
+  return out
+}
+
+/**
+ * Normalizes AI-generated markdown before passing to remark-math / KaTeX:
+ * 1. Leaves fenced code blocks and inline code spans completely untouched.
+ * 2. Converts `\[...\]` -> `$$...$$` and `\(...\)` -> `$...$`.
+ * 3. Maps `align`/`eqnarray`/`gather` -> `aligned`/`gathered` inside math.
+ * 4. Escapes plain currency pairs like `$5 and $10` so they stay as prices.
+ * 5. Handles unclosed trailing `$$` / `\[` blocks cleanly while streaming.
+ */
+function preprocessMarkdown(markdown: string, isStreaming: boolean): string {
+  const segments = markdown.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g)
+
+  return segments
+    .map((segment, index) => {
+      // Odd indices are code blocks / inline code — leave verbatim
+      if (index % 2 === 1) return segment
+
+      let text = segment
+        // Display math: \[ ... \] -> \n$$\n...\n$$\n
+        .replace(
+          /\\\[([\s\S]*?)\\\]/g,
+          (_m, expr: string) => `\n$$\n${normalizeLatexEnvironments(expr.trim())}\n$$\n`,
+        )
+        // Inline math: \( ... \) -> $...$
+        .replace(
+          /\\\(([\s\S]*?)\\\)/g,
+          (_m, expr: string) => `$${normalizeLatexEnvironments(expr.trim())}$`,
+        )
+        // Normalize environments inside existing $$...$$ blocks
+        .replace(
+          /\$\$([\s\S]*?)\$\$/g,
+          (_m, expr: string) => `$$${normalizeLatexEnvironments(expr)}$$`,
+        )
+        // Handle bare top-level \begin{align}...\end{align} without $$ wrappers
+        .replace(
+          /(^|\n)(\\begin\{(align\*?|equation\*?|gather\*?|eqnarray\*?)\}[\s\S]*?\\end\{\3\})/g,
+          (_m, lead: string, block: string) =>
+            `${lead}\n$$\n${normalizeLatexEnvironments(block.replace(/\\(begin|end)\{equation\*?\}/g, '').trim())}\n$$\n`,
+        )
+
+      // While streaming, gracefully close an unclosed trailing \[... or $$... block
+      // so KaTeX renders live math instead of showing raw delimiter characters.
+      if (isStreaming && index === segments.length - 1) {
+        const lastOpenBracket = text.lastIndexOf('\\[')
+        const lastCloseBracket = text.lastIndexOf('\\]')
+        if (lastOpenBracket > lastCloseBracket) {
+          const head = text.slice(0, lastOpenBracket)
+          const tail = text.slice(lastOpenBracket + 2).trim()
+          text = tail
+            ? `${head}\n$$\n${normalizeLatexEnvironments(tail)}\n$$\n`
+            : `${head}\n*…*`
+        } else {
+          const doubleDollarMatches = text.match(/\$\$/g)
+          if (doubleDollarMatches && doubleDollarMatches.length % 2 === 1) {
+            const lastPos = text.lastIndexOf('$$')
+            const tail = text.slice(lastPos + 2)
+            if (tail.trim()) {
+              text = `${text.slice(0, lastPos)}\n$$\n${normalizeLatexEnvironments(tail.trim())}\n$$\n`
+            } else {
+              text = text.slice(0, lastPos)
+            }
+          }
+        }
+      }
+
+      // Escape currency $ pairs outside display math blocks
+      const mathParts = text.split(/(\$\$[\s\S]*?\$\$)/g)
+      return mathParts
+        .map((part, pIdx) => {
+          if (pIdx % 2 === 1) return part
+          return part.split('\n').map(escapeCurrencyDollarsOnLine).join('\n')
+        })
+        .join('')
+    })
+    .join('')
+}
 
 function extractText(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node)
@@ -69,11 +256,26 @@ interface MarkdownRendererProps {
 }
 
 export function MarkdownRenderer({ content, isStreaming }: MarkdownRendererProps) {
+  const processedContent = useMemo(
+    () => preprocessMarkdown(content, Boolean(isStreaming)),
+    [content, isStreaming],
+  )
+
   return (
     <div className="ultrax-prose">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeHighlight]}
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[
+          [
+            rehypeKatex,
+            {
+              strict: false,
+              throwOnError: false,
+              macros: KATEX_MACROS,
+            },
+          ],
+          rehypeHighlight,
+        ]}
         components={{
           pre({ children }) {
             if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
@@ -94,7 +296,7 @@ export function MarkdownRenderer({ content, isStreaming }: MarkdownRendererProps
           },
         }}
       >
-        {content}
+        {processedContent}
       </ReactMarkdown>
       {isStreaming && <span className="ultrax-cursor" aria-hidden="true" />}
     </div>

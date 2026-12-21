@@ -1,3 +1,4 @@
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth'
 import {
   ArrowLeftRight,
   Download,
@@ -7,6 +8,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChatMessageItem } from './components/ChatMessageItem'
+import { CloudSyncModal, type CloudSyncStatus } from './components/CloudSyncModal'
 import { Composer } from './components/Composer'
 import { ContextInspectorDrawer } from './components/ContextInspectorDrawer'
 import { KeyVaultModal } from './components/KeyVaultModal'
@@ -16,7 +18,27 @@ import { Sidebar } from './components/Sidebar'
 import { WelcomeScreen } from './components/WelcomeScreen'
 import { getProviderPreset } from './config/providers'
 import { fetchProviderModels, ProviderApiError, sendChatCompletion } from './lib/aiClient'
+import {
+  deleteConversationFromCloud,
+  fetchCloudSettings,
+  fetchEncryptedVaultBlob,
+  pushConversationToCloud,
+  pushSettingsToCloud,
+  saveEncryptedVaultToCloud,
+  saveEncryptedVaultWithHandle,
+  subscribeToCloudConversations,
+  unlockEncryptedVault,
+  unlockEncryptedVaultWithHandle,
+} from './lib/cloudSync'
 import { prepareContextPayload } from './lib/contextHandoff'
+import {
+  clearDeviceVaultHandle,
+  loadDeviceVaultHandle,
+  saveDeviceVaultHandle,
+  type EncryptedVaultBlob,
+  type UnlockedVaultHandle,
+} from './lib/cryptoVault'
+import { createGoogleProvider, getFirebaseAuth, isFirebaseConfigured } from './lib/firebase'
 import { deriveChatTitle, formatTokenCount, generateId } from './lib/id'
 import {
   buildExportBundle,
@@ -45,6 +67,22 @@ import type {
   ProviderId,
   SwitchContextMeta,
 } from './types/chat'
+
+function getVaultFingerprint(profiles: ApiKeyProfile[]): string {
+  return JSON.stringify(
+    profiles.map((k) => ({
+      id: k.id,
+      label: k.label,
+      providerId: k.providerId,
+      apiKey: k.apiKey,
+      baseUrl: k.baseUrl,
+      defaultModel: k.defaultModel,
+      customModels: k.customModels,
+      enabled: k.enabled,
+      useProxy: k.useProxy,
+    })),
+  )
+}
 
 function createEmptyConversation(activeKey?: ApiKeyProfile | null, model?: string): Conversation {
   const now = Date.now()
@@ -76,6 +114,13 @@ export function App() {
   const [keyVaultPreselect, setKeyVaultPreselect] = useState<ProviderId | undefined>(undefined)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [cloudModalOpen, setCloudModalOpen] = useState(false)
+  const [cloudUser, setCloudUser] = useState<User | null>(null)
+  const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>('disconnected')
+  const [syncError, setSyncError] = useState<string | null>(null)
+  const [remoteVaultMeta, setRemoteVaultMeta] = useState<EncryptedVaultBlob | null>(null)
+  const [vaultHandle, setVaultHandle] = useState<UnlockedVaultHandle | null>(null)
+  const [vaultSyncing, setVaultSyncing] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [isGenerating, setIsGenerating] = useState(false)
 
@@ -83,6 +128,12 @@ export function App() {
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const bottomAnchorRef = useRef<HTMLDivElement>(null)
   const shouldAutoScrollRef = useRef(true)
+  const lastPushedMapRef = useRef<Map<string, number>>(new Map())
+  const lastSyncedVaultFpRef = useRef<string | null>(null)
+  const conversationsRef = useRef<Conversation[]>(conversations)
+  conversationsRef.current = conversations
+  const keyProfilesRef = useRef<ApiKeyProfile[]>(keyProfiles)
+  keyProfilesRef.current = keyProfiles
 
   const enabledKeys = useMemo(() => keyProfiles.filter((k) => k.enabled), [keyProfiles])
 
@@ -140,6 +191,159 @@ export function App() {
   useEffect(() => {
     saveActiveKeyId(activeKey?.id ?? null)
   }, [activeKey])
+
+  // Observe Firebase Auth state when configured
+  useEffect(() => {
+    if (!isFirebaseConfigured) return
+    const auth = getFirebaseAuth()
+    if (!auth) return
+
+    return onAuthStateChanged(auth, (user) => {
+      setCloudUser(user)
+      if (!user) {
+        setSyncStatus('disconnected')
+        setSyncError(null)
+        setRemoteVaultMeta(null)
+        setVaultHandle(null)
+        lastSyncedVaultFpRef.current = null
+        lastPushedMapRef.current.clear()
+      }
+    })
+  }, [])
+
+  // Subscribe to real-time Firestore conversations, load vault metadata & restore cached CryptoKey
+  useEffect(() => {
+    if (!cloudUser) return
+    const uid = cloudUser.uid
+    setSyncStatus('syncing')
+    setSyncError(null)
+
+    Promise.all([fetchEncryptedVaultBlob(uid), loadDeviceVaultHandle(uid)])
+      .then(async ([blob, cachedHandle]) => {
+        setRemoteVaultMeta(blob)
+        if (!cachedHandle) return
+        if (!blob) {
+          setVaultHandle(cachedHandle)
+          lastSyncedVaultFpRef.current = getVaultFingerprint(keyProfilesRef.current)
+          return
+        }
+        if (blob.salt === cachedHandle.salt) {
+          try {
+            const decrypted = await unlockEncryptedVaultWithHandle(blob, cachedHandle)
+            setVaultHandle(cachedHandle)
+            setKeyProfiles((prev) => {
+              const merged = new Map<string, ApiKeyProfile>()
+              for (const k of prev) merged.set(k.id, k)
+              for (const k of decrypted) merged.set(k.id, k)
+              const next = Array.from(merged.values())
+              lastSyncedVaultFpRef.current = getVaultFingerprint(next)
+              return next
+            })
+          } catch {
+            await clearDeviceVaultHandle(uid)
+          }
+        } else {
+          // Passphrase was rotated on another device — clear stale handle
+          await clearDeviceVaultHandle(uid)
+        }
+      })
+      .catch(() => {})
+
+    fetchCloudSettings(uid)
+      .then((remoteSettings) => {
+        if (remoteSettings) {
+          setSettings((prev) => ({ ...prev, ...remoteSettings }))
+        }
+      })
+      .catch(() => {})
+
+    const unsubscribe = subscribeToCloudConversations(
+      uid,
+      (cloudChats) => {
+        setConversations((localChats) => {
+          const merged = new Map<string, Conversation>()
+          for (const lc of localChats) {
+            merged.set(lc.id, lc)
+          }
+          for (const cc of cloudChats) {
+            lastPushedMapRef.current.set(cc.id, cc.updatedAt)
+            const existing = merged.get(cc.id)
+            // Don't overwrite an actively streaming local chat
+            if (existing?.messages.some((m) => m.isStreaming)) continue
+            if (!existing || cc.updatedAt > existing.updatedAt) {
+              merged.set(cc.id, cc)
+            }
+          }
+          return Array.from(merged.values()).sort((a, b) => {
+            if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+            return b.updatedAt - a.updatedAt
+          })
+        })
+        setSyncStatus('synced')
+        setSyncError(null)
+      },
+      (err) => {
+        setSyncStatus('error')
+        setSyncError(err.message)
+      },
+    )
+
+    return () => unsubscribe()
+  }, [cloudUser])
+
+  // Debounced auto-push of changed non-streaming conversations to Firestore
+  useEffect(() => {
+    if (!cloudUser || isGenerating) return
+    const uid = cloudUser.uid
+    const timer = window.setTimeout(() => {
+      const pending = conversations.filter((conv) => {
+        if (conv.messages.length === 0) return false
+        if (conv.messages.some((m) => m.isStreaming)) return false
+        const lastPushed = lastPushedMapRef.current.get(conv.id)
+        return !lastPushed || conv.updatedAt > lastPushed
+      })
+      if (pending.length === 0) return
+
+      setSyncStatus('syncing')
+      Promise.all(
+        pending.map(async (conv) => {
+          await pushConversationToCloud(uid, conv)
+          lastPushedMapRef.current.set(conv.id, conv.updatedAt)
+        }),
+      )
+        .then(() => {
+          setSyncStatus('synced')
+          setSyncError(null)
+        })
+        .catch((err) => {
+          setSyncStatus('error')
+          setSyncError(err instanceof Error ? err.message : 'Sync failed')
+        })
+    }, 900)
+
+    return () => window.clearTimeout(timer)
+  }, [conversations, cloudUser, isGenerating])
+
+  // Auto-encrypt & push API key edits to Firestore once vault is unlocked
+  useEffect(() => {
+    if (!cloudUser || !vaultHandle) return
+    const fp = getVaultFingerprint(keyProfiles)
+    if (lastSyncedVaultFpRef.current === fp) return
+
+    const uid = cloudUser.uid
+    const timer = window.setTimeout(() => {
+      setVaultSyncing(true)
+      saveEncryptedVaultWithHandle(uid, keyProfiles, vaultHandle)
+        .then((blob) => {
+          lastSyncedVaultFpRef.current = fp
+          setRemoteVaultMeta(blob)
+        })
+        .catch(() => {})
+        .finally(() => setVaultSyncing(false))
+    }, 800)
+
+    return () => window.clearTimeout(timer)
+  }, [keyProfiles, cloudUser, vaultHandle])
 
   // Keep activeModel synced when activeKey changes initially
   useEffect(() => {
@@ -642,12 +846,117 @@ export function App() {
   const handleDeleteChat = useCallback(
     (id: string) => {
       setConversations((prev) => prev.filter((c) => c.id !== id))
+      lastPushedMapRef.current.delete(id)
+      if (cloudUser) {
+        deleteConversationFromCloud(cloudUser.uid, id).catch(() => {})
+      }
       if (activeChatId === id) {
         setActiveChatId(null)
       }
     },
-    [activeChatId],
+    [activeChatId, cloudUser],
   )
+
+  const handleSignInGoogle = useCallback(async () => {
+    const auth = getFirebaseAuth()
+    if (!auth) throw new Error('Firebase is not configured yet.')
+    await signInWithPopup(auth, createGoogleProvider())
+    showToast('Signed in — syncing your Ultrax chats')
+  }, [showToast])
+
+  const handleSignOutCloud = useCallback(async () => {
+    const auth = getFirebaseAuth()
+    if (!auth) return
+    if (cloudUser) {
+      await clearDeviceVaultHandle(cloudUser.uid)
+    }
+    setVaultHandle(null)
+    lastSyncedVaultFpRef.current = null
+    await signOut(auth)
+    showToast('Signed out & vault locked')
+  }, [cloudUser, showToast])
+
+  const handlePushAllChats = useCallback(async () => {
+    if (!cloudUser) return
+    const uid = cloudUser.uid
+    setSyncStatus('syncing')
+    const list = conversationsRef.current.filter(
+      (c) => c.messages.length > 0 && !c.messages.some((m) => m.isStreaming),
+    )
+    await Promise.all(
+      list.map(async (conv) => {
+        await pushConversationToCloud(uid, conv)
+        lastPushedMapRef.current.set(conv.id, conv.updatedAt)
+      }),
+    )
+    await pushSettingsToCloud(uid, settings, cloudUser.email, cloudUser.displayName)
+    setSyncStatus('synced')
+  }, [cloudUser, settings])
+
+  const handleEncryptAndUploadVault = useCallback(
+    async (passphrase: string, rememberOnDevice: boolean) => {
+      if (!cloudUser) throw new Error('Sign in first.')
+      const { blob, handle } = await saveEncryptedVaultToCloud(
+        cloudUser.uid,
+        keyProfiles,
+        passphrase,
+      )
+      setRemoteVaultMeta(blob)
+      setVaultHandle(handle)
+      lastSyncedVaultFpRef.current = getVaultFingerprint(keyProfiles)
+      if (rememberOnDevice) {
+        await saveDeviceVaultHandle(cloudUser.uid, handle)
+      } else {
+        await clearDeviceVaultHandle(cloudUser.uid)
+      }
+      showToast('API keys encrypted — future changes auto-sync!')
+    },
+    [cloudUser, keyProfiles, showToast],
+  )
+
+  const handleDecryptAndLoadVault = useCallback(
+    async (passphrase: string, rememberOnDevice: boolean) => {
+      if (!cloudUser) throw new Error('Sign in first.')
+      const blob = remoteVaultMeta ?? (await fetchEncryptedVaultBlob(cloudUser.uid))
+      if (!blob) throw new Error('No cloud vault found.')
+      const { profiles: decrypted, handle } = await unlockEncryptedVault(blob, passphrase)
+      setVaultHandle(handle)
+      if (rememberOnDevice) {
+        await saveDeviceVaultHandle(cloudUser.uid, handle)
+      } else {
+        await clearDeviceVaultHandle(cloudUser.uid)
+      }
+      setKeyProfiles((prev) => {
+        const merged = new Map<string, ApiKeyProfile>()
+        for (const k of prev) merged.set(k.id, k)
+        for (const k of decrypted) merged.set(k.id, k)
+        const next = Array.from(merged.values())
+        lastSyncedVaultFpRef.current = getVaultFingerprint(next)
+        return next
+      })
+      if (!activeKeyId && decrypted[0]) {
+        setActiveKeyId(decrypted[0].id)
+        setActiveModel(decrypted[0].defaultModel)
+      }
+      showToast(`Unlocked ${decrypted.length} API key(s) — auto-sync enabled!`)
+    },
+    [cloudUser, remoteVaultMeta, activeKeyId, showToast],
+  )
+
+  const handleLockVault = useCallback(async () => {
+    if (cloudUser) {
+      await clearDeviceVaultHandle(cloudUser.uid)
+    }
+    setVaultHandle(null)
+    lastSyncedVaultFpRef.current = null
+    showToast('Vault locked on this device')
+  }, [cloudUser, showToast])
+
+  const handleRefreshVaultMeta = useCallback(async () => {
+    if (!cloudUser) return
+    const blob = await fetchEncryptedVaultBlob(cloudUser.uid)
+    setRemoteVaultMeta(blob)
+  }, [cloudUser])
 
   const handleExportChat = useCallback(
     (id: string) => {
@@ -727,6 +1036,7 @@ export function App() {
         isOpen={sidebarOpen}
         theme={settings.theme}
         enabledKeyCount={enabledKeys.length}
+        cloudUserEmail={cloudUser?.email ?? null}
         onCloseMobile={() => setSidebarOpen(false)}
         onNewChat={handleNewChat}
         onSelectChat={handleSelectChat}
@@ -734,7 +1044,7 @@ export function App() {
           updateConversation(id, (c) => ({ ...c, title, updatedAt: Date.now() }))
         }
         onTogglePin={(id) =>
-          updateConversation(id, (c) => ({ ...c, pinned: !c.pinned }))
+          updateConversation(id, (c) => ({ ...c, pinned: !c.pinned, updatedAt: Date.now() }))
         }
         onExportChat={handleExportChat}
         onDeleteChat={handleDeleteChat}
@@ -742,6 +1052,7 @@ export function App() {
           setKeyVaultPreselect(undefined)
           setKeyVaultOpen(true)
         }}
+        onOpenCloudSync={() => setCloudModalOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onToggleTheme={() =>
           setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))
@@ -892,6 +1203,19 @@ export function App() {
         keyProfiles={keyProfiles}
         activeKeyId={activeKey?.id ?? null}
         preferLocalProxy={settings.preferLocalProxy}
+        vaultAutoSyncState={
+          !cloudUser
+            ? 'local_only'
+            : vaultSyncing
+              ? 'syncing'
+              : vaultHandle
+                ? 'auto_sync'
+                : 'locked'
+        }
+        onOpenCloudSync={() => {
+          setKeyVaultOpen(false)
+          setCloudModalOpen(true)
+        }}
         onClose={() => {
           setKeyVaultOpen(false)
           setKeyVaultPreselect(undefined)
@@ -936,6 +1260,27 @@ export function App() {
         onExportAll={handleExportAll}
         onImportAll={handleImportAll}
         onClearAllData={handleClearAllData}
+      />
+
+      <CloudSyncModal
+        isOpen={cloudModalOpen}
+        isConfigured={isFirebaseConfigured}
+        user={cloudUser}
+        syncStatus={syncStatus}
+        syncError={syncError}
+        remoteVaultMeta={remoteVaultMeta}
+        vaultUnlocked={Boolean(vaultHandle)}
+        vaultSyncing={vaultSyncing}
+        localKeyCount={keyProfiles.length}
+        localChatCount={conversations.length}
+        onClose={() => setCloudModalOpen(false)}
+        onSignInGoogle={handleSignInGoogle}
+        onSignOut={handleSignOutCloud}
+        onPushAllChats={handlePushAllChats}
+        onEncryptAndUploadVault={handleEncryptAndUploadVault}
+        onDecryptAndLoadVault={handleDecryptAndLoadVault}
+        onLockVault={handleLockVault}
+        onRefreshVaultMeta={handleRefreshVaultMeta}
       />
     </div>
   )

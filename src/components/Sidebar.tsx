@@ -1,4 +1,5 @@
 import {
+  Cloud,
   Download,
   KeyRound,
   MessageSquarePlus,
@@ -22,6 +23,7 @@ interface SidebarProps {
   isOpen: boolean
   theme: 'dark' | 'light'
   enabledKeyCount: number
+  cloudUserEmail?: string | null
   onCloseMobile: () => void
   onNewChat: () => void
   onSelectChat: (id: string) => void
@@ -30,6 +32,7 @@ interface SidebarProps {
   onExportChat: (id: string) => void
   onDeleteChat: (id: string) => void
   onOpenKeyVault: () => void
+  onOpenCloudSync: () => void
   onOpenSettings: () => void
   onToggleTheme: () => void
 }
@@ -80,6 +83,7 @@ export function Sidebar({
   isOpen,
   theme,
   enabledKeyCount,
+  cloudUserEmail,
   onCloseMobile,
   onNewChat,
   onSelectChat,
@@ -88,6 +92,7 @@ export function Sidebar({
   onExportChat,
   onDeleteChat,
   onOpenKeyVault,
+  onOpenCloudSync,
   onOpenSettings,
   onToggleTheme,
 }: SidebarProps) {
@@ -320,6 +325,24 @@ export function Sidebar({
 
         {/* Footer controls */}
         <div className="border-t border-[var(--ux-border)] p-3 space-y-1.5">
+          <button
+            type="button"
+            onClick={onOpenCloudSync}
+            className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-[var(--ux-text)] transition hover:bg-[var(--ux-surface-hover)] cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2.5 min-w-0">
+              <Cloud className={`h-4 w-4 shrink-0 ${cloudUserEmail ? 'text-emerald-400' : 'text-indigo-400'}`} />
+              <span className="truncate">{cloudUserEmail || 'Cloud Sync & Vault'}</span>
+            </span>
+            {cloudUserEmail ? (
+              <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" title="Synced" />
+            ) : (
+              <span className="rounded-full bg-indigo-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-indigo-400 shrink-0">
+                Free
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={onOpenKeyVault}

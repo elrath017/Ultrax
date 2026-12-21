@@ -27,6 +27,8 @@ interface KeyVaultModalProps {
   keyProfiles: ApiKeyProfile[]
   activeKeyId: string | null
   preferLocalProxy: boolean
+  vaultAutoSyncState?: 'local_only' | 'locked' | 'auto_sync' | 'syncing'
+  onOpenCloudSync?: () => void
   onClose: () => void
   onSaveKey: (profile: ApiKeyProfile) => void
   onDeleteKey: (id: string) => void
@@ -63,6 +65,8 @@ export function KeyVaultModal({
   keyProfiles,
   activeKeyId,
   preferLocalProxy,
+  vaultAutoSyncState = 'local_only',
+  onOpenCloudSync,
   onClose,
   onSaveKey,
   onDeleteKey,
@@ -260,11 +264,32 @@ export function KeyVaultModal({
         <div className="flex-1 overflow-y-auto p-5">
           {view === 'list' ? (
             <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  Stored only in this browser&apos;s local storage
-                </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {vaultAutoSyncState === 'auto_sync' ? (
+                  <div className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Auto-encrypting & syncing changes to cloud vault
+                  </div>
+                ) : vaultAutoSyncState === 'syncing' ? (
+                  <div className="inline-flex items-center gap-1.5 text-xs text-indigo-400">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Encrypting & syncing to cloud vault…
+                  </div>
+                ) : vaultAutoSyncState === 'locked' && onOpenCloudSync ? (
+                  <button
+                    type="button"
+                    onClick={onOpenCloudSync}
+                    className="inline-flex items-center gap-1.5 text-xs text-amber-400 hover:underline cursor-pointer"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Cloud vault locked — unlock once to auto-sync keys
+                  </button>
+                ) : (
+                  <div className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Stored only in this browser&apos;s local storage
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={() => {

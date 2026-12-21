@@ -1,0 +1,285 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (Ultrax — strictly per-user private sync)
+// ===============================================================
+//
+// All data is strictly private to the authenticated owner (request.auth.uid == userId).
+// No cross-user reads, public reads, or privileged roles exist.
+//
+// Collection: users/{userId}
+// Document ID: Firebase Auth UID
+// Note: May not exist yet when a user first syncs conversations or vault.
+// Fields:
+//   - settings: map (required, strict AppSettings schema)
+//       - theme: string (optional, 'dark' | 'light')
+//       - handoffMode: string (optional, 'full' | 'hybrid' | 'recent')
+//       - maxContextMessages: number (optional, 1..500)
+//       - recentWindowSize: number (optional, 1..200)
+//       - temperature: number (optional, 0..2)
+//       - streaming: bool (optional)
+//       - autoFallbackOnRateLimit: bool (optional)
+//       - includeAttributionInHandoff: bool (optional)
+//       - globalSystemPrompt: string (optional, <= 10000 chars)
+//       - preferLocalProxy: bool (optional)
+//       - showContextDividers: bool (optional)
+//   - updatedAt: number (required, JS epoch ms, > 0 && <= 4102444800000)
+//   - email: string (optional, valid email format, <= 254 chars)
+//   - displayName: string (optional, <= 200 chars)
+//
+// Collection: users/{userId}/conversations/{chatId}
+// Document ID: chatId (matches data.id, 1..128 chars)
+// Fields:
+//   - id: string (required, immutable on update, must equal chatId, 1..128 chars)
+//   - title: string (required, <= 200 chars)
+//   - messages: list (required, <= 500 items; boundary entries sanity-checked)
+//   - systemPrompt: string (required, <= 10000 chars)
+//   - pinned: bool (required)
+//   - createdAt: number (required, immutable on update, JS epoch ms)
+//   - updatedAt: number (required, JS epoch ms)
+//   - rollingSummary: string (optional, <= 20000 chars)
+//   - activeKeyProfileId: string (optional, <= 128 chars)
+//   - activeModel: string (optional, <= 200 chars)
+//
+// Collection: users/{userId}/vault/{vaultId}
+// Document ID: strictly 'apiKeys' (all other vaultIds are denied)
+// Zero-knowledge AES-256-GCM encrypted blob; strict hasOnly blocks plaintext key injection.
+// Fields:
+//   - version: int (required, == 1)
+//   - kdf: string (required, == 'PBKDF2-SHA256')
+//   - iterations: int (required, 100000..1000000)
+//   - salt: string (required, base64, 1..200 chars)
+//   - iv: string (required, base64, 1..200 chars)
+//   - ciphertext: string (required, 1..500000 chars)
+//   - updatedAt: number (required, JS epoch ms)
+//   - keyCount: int (required, 0..200)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is from an authenticated user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path-scoped resource
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate required fields exist on the document
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Validate document contains only explicitly allowed fields (prevents schema pollution)
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Ensure specified immutable fields were not modified or removed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate email format and RFC max length
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate standard base64 string for small fields (salt, iv)
+    function isValidBase64Short(val, maxLen) {
+      return val is string &&
+        val.size() > 0 &&
+        val.size() <= maxLen &&
+        val.matches("^[A-Za-z0-9+/]+={0,2}$");
+    }
+
+    // Validate JS Date.now() millisecond epoch number (rejects negatives, zero, and absurd overflow)
+    // Upper bound corresponds to 2100-01-01T00:00:00Z in milliseconds.
+    function isValidEpochMs(val) {
+      return val is number && val > 0 && val <= 4102444800000;
+    }
+
+    // Validate a list and enforce a maximum item count
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    // Validate an optional string field on a map/document
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() >= minLen &&
+         data[field].size() <= maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators (invoked on BOTH create and update)
+    // ===============================================================
+
+    // Validate AppSettings map stored inside users/{userId}
+    function isValidSettings(s) {
+      return s is map &&
+        s.keys().hasOnly([
+          'theme',
+          'handoffMode',
+          'maxContextMessages',
+          'recentWindowSize',
+          'temperature',
+          'streaming',
+          'autoFallbackOnRateLimit',
+          'includeAttributionInHandoff',
+          'globalSystemPrompt',
+          'preferLocalProxy',
+          'showContextDividers'
+        ]) &&
+        (!('theme' in s) || (s.theme is string && s.theme in ['dark', 'light'])) &&
+        (!('handoffMode' in s) || (s.handoffMode is string && s.handoffMode in ['full', 'hybrid', 'recent'])) &&
+        (!('maxContextMessages' in s) || (s.maxContextMessages is number && s.maxContextMessages >= 1 && s.maxContextMessages <= 500)) &&
+        (!('recentWindowSize' in s) || (s.recentWindowSize is number && s.recentWindowSize >= 1 && s.recentWindowSize <= 200)) &&
+        (!('temperature' in s) || (s.temperature is number && s.temperature >= 0 && s.temperature <= 2)) &&
+        (!('streaming' in s) || s.streaming is bool) &&
+        (!('autoFallbackOnRateLimit' in s) || s.autoFallbackOnRateLimit is bool) &&
+        (!('includeAttributionInHandoff' in s) || s.includeAttributionInHandoff is bool) &&
+        isValidOptionalString(s, 'globalSystemPrompt', 0, 10000) &&
+        (!('preferLocalProxy' in s) || s.preferLocalProxy is bool) &&
+        (!('showContextDividers' in s) || s.showContextDividers is bool);
+    }
+
+    // Validate users/{userId} metadata/settings document
+    function isValidUserDoc(data) {
+      return hasOnlyAllowedFields(data, ['settings', 'updatedAt', 'email', 'displayName']) &&
+        hasRequiredFields(data, ['settings', 'updatedAt']) &&
+        isValidSettings(data.settings) &&
+        isValidEpochMs(data.updatedAt) &&
+        (!('email' in data) || isValidEmail(data.email)) &&
+        isValidOptionalString(data, 'displayName', 0, 200);
+    }
+
+    // Sanity-check a ChatMessage entry shape (used on boundary elements since CEL has no loops)
+    function isValidMessageEntry(msg) {
+      return msg is map &&
+        msg.id is string && msg.id.size() >= 1 && msg.id.size() <= 128 &&
+        msg.role is string && msg.role in ['user', 'assistant', 'system'] &&
+        msg.content is string && msg.content.size() <= 500000 &&
+        isValidEpochMs(msg.timestamp);
+    }
+
+    // Validate users/{userId}/conversations/{chatId} document
+    function isValidConversation(data, chatId) {
+      return hasOnlyAllowedFields(data, [
+          'id',
+          'title',
+          'messages',
+          'systemPrompt',
+          'pinned',
+          'createdAt',
+          'updatedAt',
+          'rollingSummary',
+          'activeKeyProfileId',
+          'activeModel'
+        ]) &&
+        hasRequiredFields(data, [
+          'id',
+          'title',
+          'messages',
+          'systemPrompt',
+          'pinned',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        chatId is string && chatId.size() >= 1 && chatId.size() <= 128 &&
+        data.id is string && data.id == chatId &&
+        data.title is string && data.title.size() <= 200 &&
+        isValidList(data.messages, 500) &&
+        (data.messages.size() == 0 || (
+          isValidMessageEntry(data.messages[0]) &&
+          isValidMessageEntry(data.messages[data.messages.size() - 1])
+        )) &&
+        data.systemPrompt is string && data.systemPrompt.size() <= 10000 &&
+        data.pinned is bool &&
+        isValidEpochMs(data.createdAt) &&
+        isValidEpochMs(data.updatedAt) &&
+        isValidOptionalString(data, 'rollingSummary', 0, 20000) &&
+        isValidOptionalString(data, 'activeKeyProfileId', 0, 128) &&
+        isValidOptionalString(data, 'activeModel', 0, 200);
+    }
+
+    // Validate users/{userId}/vault/apiKeys encrypted blob document
+    // Strictly forbids any extraneous keys so plaintext API keys cannot be injected.
+    function isValidVaultBlob(data) {
+      return hasOnlyAllowedFields(data, [
+          'version',
+          'kdf',
+          'iterations',
+          'salt',
+          'iv',
+          'ciphertext',
+          'updatedAt',
+          'keyCount'
+        ]) &&
+        hasRequiredFields(data, [
+          'version',
+          'kdf',
+          'iterations',
+          'salt',
+          'iv',
+          'ciphertext',
+          'updatedAt',
+          'keyCount'
+        ]) &&
+        data.version is int && data.version == 1 &&
+        data.kdf is string && data.kdf == 'PBKDF2-SHA256' &&
+        data.iterations is int && data.iterations >= 100000 && data.iterations <= 1000000 &&
+        isValidBase64Short(data.salt, 200) &&
+        isValidBase64Short(data.iv, 200) &&
+        data.ciphertext is string && data.ciphertext.size() > 0 && data.ciphertext.size() <= 500000 &&
+        isValidEpochMs(data.updatedAt) &&
+        data.keyCount is int && data.keyCount >= 0 && data.keyCount <= 200;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // User metadata & synced AppSettings (private, contains PII such as email)
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUserDoc(request.resource.data);
+      allow update: if isOwner(userId) && isValidUserDoc(request.resource.data);
+      allow delete: if isOwner(userId);
+
+      // Private conversation history (queried via collection listener without extra filters)
+      match /conversations/{chatId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidConversation(request.resource.data, chatId);
+        allow update: if isOwner(userId) &&
+          isValidConversation(request.resource.data, chatId) &&
+          areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isOwner(userId);
+      }
+
+      // Encrypted API key vault (strictly restricted to the 'apiKeys' document)
+      match /vault/{vaultId} {
+        allow read: if isOwner(userId) && vaultId == 'apiKeys';
+        allow create: if isOwner(userId) && vaultId == 'apiKeys' && isValidVaultBlob(request.resource.data);
+        allow update: if isOwner(userId) && vaultId == 'apiKeys' && isValidVaultBlob(request.resource.data);
+        allow delete: if isOwner(userId) && vaultId == 'apiKeys';
+      }
+    }
+
+    // Default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

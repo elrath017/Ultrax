@@ -23,6 +23,7 @@ coverage
 # Caches & temporary files
 .vite
 .cache
+.firebase
 *.tmp
 vite.config.*.timestamp-*
 

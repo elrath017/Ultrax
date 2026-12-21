@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "highlight.js/styles/github-dark-dimmed.css";
+@import "katex/dist/katex.min.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -281,4 +282,35 @@ body,
 .ultrax-prose th {
   font-weight: 600;
   background: rgba(99, 102, 241, 0.07);
+}
+
+/* KaTeX math styling */
+.ultrax-prose .katex {
+  font-size: 1.03em;
+  color: var(--ux-text);
+}
+
+.ultrax-prose .katex-display {
+  margin: 0.9em 0;
+  padding: 0.65em 0.9em;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 12px;
+  background: rgba(99, 102, 241, 0.06);
+  border: 1px solid var(--ux-border);
+}
+
+.ultrax-prose .katex-display > .katex {
+  white-space: nowrap;
+}
+
+/* Soft styling for malformed / half-streamed math instead of harsh red text */
+.ultrax-prose .katex-error {
+  color: var(--ux-text-secondary) !important;
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  padding: 0.08em 0.35em;
+  border-radius: 5px;
+  background: rgba(99, 102, 241, 0.09);
+  border: 1px solid var(--ux-border);
 }
