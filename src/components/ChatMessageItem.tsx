@@ -5,7 +5,9 @@ import {
   Check,
   ChevronDown,
   Copy,
+  ExternalLink,
   FileText,
+  Globe,
   Pencil,
   RefreshCw,
   Trash2,
@@ -290,6 +292,48 @@ export function ChatMessageItem({
               </div>
             ) : (
               <MarkdownRenderer content={message.content} isStreaming={message.isStreaming} />
+            )}
+
+            {/* Web search sources / citations */}
+            {((message.sources && message.sources.length > 0) ||
+              (message.searchQueries && message.searchQueries.length > 0)) && (
+              <div className="pt-1.5 space-y-2">
+                {message.searchQueries && message.searchQueries.length > 0 && (
+                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--ux-text-muted)]">
+                    <Globe className="h-3 w-3 text-sky-400 shrink-0" />
+                    <span className="truncate">
+                      Searched: {message.searchQueries.slice(0, 3).join(' · ')}
+                    </span>
+                  </div>
+                )}
+                {message.sources && message.sources.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {message.sources.slice(0, 8).map((source) => {
+                      let domain = ''
+                      try {
+                        domain = new URL(source.url).hostname.replace(/^www\./, '')
+                      } catch {
+                        domain = source.url
+                      }
+                      return (
+                        <a
+                          key={source.url}
+                          href={source.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1 text-[11px] text-[var(--ux-text-secondary)] transition hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-[var(--ux-text)] max-w-[240px]"
+                          title={source.title}
+                        >
+                          <span className="truncate font-medium">
+                            {source.title && source.title !== source.url ? source.title : domain}
+                          </span>
+                          <ExternalLink className="h-2.5 w-2.5 shrink-0 text-sky-400" />
+                        </a>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Assistant footer actions */}

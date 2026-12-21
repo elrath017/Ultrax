@@ -121,6 +121,7 @@ export function App() {
   const [remoteVaultMeta, setRemoteVaultMeta] = useState<EncryptedVaultBlob | null>(null)
   const [vaultHandle, setVaultHandle] = useState<UnlockedVaultHandle | null>(null)
   const [vaultSyncing, setVaultSyncing] = useState(false)
+  const [webSearchEnabled, setWebSearchEnabled] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [isGenerating, setIsGenerating] = useState(false)
 
@@ -598,15 +599,23 @@ export function App() {
           payload,
           temperature: settings.temperature,
           streaming: settings.streaming,
+          webSearch: webSearchEnabled,
           preferLocalProxy: settings.preferLocalProxy,
           signal: controller.signal,
           callbacks: {
-            onChunk: (fullText, fullReasoning) => {
+            onChunk: (fullText, fullReasoning, grounding) => {
               updateConversation(convSnapshot.id, (c) => ({
                 ...c,
                 messages: c.messages.map((m) =>
                   m.id === assistantMsgId
-                    ? { ...m, content: fullText, reasoning: fullReasoning, isStreaming: true }
+                    ? {
+                        ...m,
+                        content: fullText,
+                        reasoning: fullReasoning,
+                        sources: grounding?.sources,
+                        searchQueries: grounding?.searchQueries,
+                        isStreaming: true,
+                      }
                     : m,
                 ),
               }))
@@ -623,6 +632,8 @@ export function App() {
                   ...m,
                   content: result.content || '(Empty response)',
                   reasoning: result.reasoning,
+                  sources: result.grounding?.sources,
+                  searchQueries: result.grounding?.searchQueries,
                   isStreaming: false,
                 }
               : m,
@@ -705,7 +716,7 @@ export function App() {
         }
       }
     },
-    [settings, updateConversation, getNextFallbackKey, showToast],
+    [settings, webSearchEnabled, updateConversation, getNextFallbackKey, showToast],
   )
 
   const handleSend = useCallback(
@@ -1177,9 +1188,17 @@ export function App() {
           activeKey={activeKey}
           activeModel={resolvedModel}
           handoffMode={settings.handoffMode}
+          webSearchEnabled={webSearchEnabled}
           isGenerating={isGenerating}
           hasMessages={Boolean(activeConversation?.messages.length)}
           onSend={handleSend}
+          onToggleWebSearch={() => {
+            setWebSearchEnabled((prev) => {
+              const next = !prev
+              showToast(next ? 'Web search grounding ON' : 'Web search grounding OFF')
+              return next
+            })
+          }}
           onStop={handleStop}
           onOpenKeyVault={() => {
             setKeyVaultPreselect(undefined)

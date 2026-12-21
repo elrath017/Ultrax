@@ -1,10 +1,22 @@
-import type { ApiKeyProfile, PreparedContextPayload } from '../types/chat'
+import type { ApiKeyProfile, PreparedContextPayload, WebSearchSource } from '../types/chat'
 import { getProviderPreset } from '../config/providers'
 import { mergeConsecutiveTurns } from './contextHandoff'
 
+export interface GroundingMeta {
+  sources: WebSearchSource[]
+  searchQueries: string[]
+}
+
 export interface StreamCallbacks {
-  onChunk: (fullText: string, fullReasoning: string) => void
-  onDone?: (fullText: string, fullReasoning: string) => void
+  onChunk: (fullText: string, fullReasoning: string, grounding?: GroundingMeta) => void
+  onDone?: (fullText: string, fullReasoning: string, grounding?: GroundingMeta) => void
+}
+
+export function supportsNativeWebSearch(profile: ApiKeyProfile | null, model: string): boolean {
+  if (!profile) return false
+  if (profile.providerId === 'gemini') return true
+  if (profile.providerId === 'groq' && /gpt-oss/i.test(model)) return true
+  return false
 }
 
 export class ProviderApiError extends Error {
@@ -233,6 +245,7 @@ export interface SendChatOptions {
   payload: PreparedContextPayload
   temperature: number
   streaming: boolean
+  webSearch?: boolean
   preferLocalProxy: boolean
   signal: AbortSignal
   callbacks: StreamCallbacks
@@ -244,10 +257,11 @@ export async function sendChatCompletion({
   payload,
   temperature,
   streaming,
+  webSearch = false,
   preferLocalProxy,
   signal,
   callbacks,
-}: SendChatOptions): Promise<{ content: string; reasoning: string }> {
+}: SendChatOptions): Promise<{ content: string; reasoning: string; grounding?: GroundingMeta }> {
   const preset = getProviderPreset(profile.providerId)
   const baseUrl = normalizeBaseUrl(profile.baseUrl || preset.baseUrl)
   const apiKey = profile.apiKey.trim()
@@ -273,6 +287,7 @@ export async function sendChatCompletion({
         payload,
         temperature,
         streaming,
+        webSearch,
         useProxy,
         signal,
         callbacks,
@@ -299,6 +314,7 @@ export async function sendChatCompletion({
       payload,
       temperature,
       streaming,
+      webSearch,
       useProxy,
       signal,
       callbacks,
@@ -329,11 +345,24 @@ async function callOpenAICompatible(args: {
   payload: PreparedContextPayload
   temperature: number
   streaming: boolean
+  webSearch: boolean
   useProxy: boolean
   signal: AbortSignal
   callbacks: StreamCallbacks
-}): Promise<{ content: string; reasoning: string }> {
-  const { profile, baseUrl, apiKey, model, payload, temperature, streaming, useProxy, signal, callbacks } = args
+}): Promise<{ content: string; reasoning: string; grounding?: GroundingMeta }> {
+  const {
+    profile,
+    baseUrl,
+    apiKey,
+    model,
+    payload,
+    temperature,
+    streaming,
+    webSearch,
+    useProxy,
+    signal,
+    callbacks,
+  } = args
 
   const url = baseUrl.endsWith('/chat/completions')
     ? baseUrl
@@ -358,6 +387,10 @@ async function callOpenAICompatible(args: {
   }
   if (!isReasoningModel) {
     body.temperature = temperature
+  }
+  if (webSearch && profile.providerId === 'groq' && /gpt-oss/i.test(model)) {
+    body.tools = [{ type: 'browser_search' }]
+    body.tool_choice = 'auto'
   }
 
   const response = await smartFetch(
@@ -450,11 +483,23 @@ async function callGemini(args: {
   payload: PreparedContextPayload
   temperature: number
   streaming: boolean
+  webSearch: boolean
   useProxy: boolean
   signal: AbortSignal
   callbacks: StreamCallbacks
-}): Promise<{ content: string; reasoning: string }> {
-  const { baseUrl, apiKey, model, payload, temperature, streaming, useProxy, signal, callbacks } = args
+}): Promise<{ content: string; reasoning: string; grounding?: GroundingMeta }> {
+  const {
+    baseUrl,
+    apiKey,
+    model,
+    payload,
+    temperature,
+    streaming,
+    webSearch,
+    useProxy,
+    signal,
+    callbacks,
+  } = args
 
   const action = streaming ? 'streamGenerateContent?alt=sse&' : 'generateContent?'
   const cleanModel = model.replace(/^models\//, '')
@@ -470,6 +515,9 @@ async function callGemini(args: {
     body.systemInstruction = {
       parts: [{ text: payload.systemInstruction }],
     }
+  }
+  if (webSearch) {
+    body.tools = [{ google_search: {} }]
   }
 
   const response = await smartFetch(
@@ -493,45 +541,82 @@ async function callGemini(args: {
       content?: {
         parts?: Array<{ text?: string; thought?: boolean }>
       }
+      groundingMetadata?: {
+        webSearchQueries?: string[]
+        groundingChunks?: Array<{
+          web?: { uri?: string; title?: string }
+        }>
+      }
     }>
     error?: { message?: string }
   }
 
   let content = ''
   let reasoning = ''
+  const sourceMap = new Map<string, WebSearchSource>()
+  const querySet = new Set<string>()
+
+  const buildGrounding = (): GroundingMeta | undefined => {
+    const sources = Array.from(sourceMap.values())
+    const searchQueries = Array.from(querySet)
+    if (sources.length === 0 && searchQueries.length === 0) return undefined
+    return { sources, searchQueries }
+  }
 
   const appendGeminiParts = (json: GeminiChunk) => {
     if (json.error?.message) {
       throw new ProviderApiError(json.error.message)
     }
-    const parts = json.candidates?.[0]?.content?.parts ?? []
+    const candidate = json.candidates?.[0]
+    const parts = candidate?.content?.parts ?? []
     for (const part of parts) {
       if (!part.text) continue
       if (part.thought) reasoning += part.text
       else content += part.text
+    }
+    const groundingMeta = candidate?.groundingMetadata
+    if (groundingMeta?.webSearchQueries) {
+      for (const q of groundingMeta.webSearchQueries) {
+        const trimmed = q.trim()
+        if (trimmed) querySet.add(trimmed)
+      }
+    }
+    if (groundingMeta?.groundingChunks) {
+      for (const chunk of groundingMeta.groundingChunks) {
+        const uri = chunk.web?.uri?.trim()
+        if (!uri || !/^https?:\/\//i.test(uri)) continue
+        if (!sourceMap.has(uri)) {
+          sourceMap.set(uri, {
+            url: uri,
+            title: chunk.web?.title?.trim() || uri,
+          })
+        }
+      }
     }
   }
 
   if (!streaming) {
     const json = (await response.json()) as GeminiChunk
     appendGeminiParts(json)
-    callbacks.onChunk(content, reasoning)
-    callbacks.onDone?.(content, reasoning)
-    return { content, reasoning }
+    const grounding = buildGrounding()
+    callbacks.onChunk(content, reasoning, grounding)
+    callbacks.onDone?.(content, reasoning, grounding)
+    return { content, reasoning, grounding }
   }
 
   await consumeSSEStream(response, (data) => {
     try {
       const json = JSON.parse(data) as GeminiChunk
       appendGeminiParts(json)
-      callbacks.onChunk(content, reasoning)
+      callbacks.onChunk(content, reasoning, buildGrounding())
     } catch (e) {
       if (e instanceof ProviderApiError) throw e
     }
   })
 
-  callbacks.onDone?.(content, reasoning)
-  return { content, reasoning }
+  const grounding = buildGrounding()
+  callbacks.onDone?.(content, reasoning, grounding)
+  return { content, reasoning, grounding }
 }
 
 async function callAnthropic(args: {

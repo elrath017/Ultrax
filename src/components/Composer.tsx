@@ -2,12 +2,14 @@ import {
   ArrowLeftRight,
   ArrowUp,
   FileText,
+  Globe,
   KeyRound,
   Paperclip,
   Square,
   X,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
+import { supportsNativeWebSearch } from '../lib/aiClient'
 import { formatFileSize, generateId } from '../lib/id'
 import type { ApiKeyProfile, Attachment, HandoffMode } from '../types/chat'
 import { ProviderBadge } from './ProviderBadge'
@@ -16,9 +18,11 @@ interface ComposerProps {
   activeKey: ApiKeyProfile | null
   activeModel: string
   handoffMode: HandoffMode
+  webSearchEnabled: boolean
   isGenerating: boolean
   hasMessages: boolean
   onSend: (content: string, attachments: Attachment[]) => void
+  onToggleWebSearch: () => void
   onStop: () => void
   onOpenKeyVault: () => void
   onInspectContext: () => void
@@ -34,13 +38,16 @@ export function Composer({
   activeKey,
   activeModel,
   handoffMode,
+  webSearchEnabled,
   isGenerating,
   hasMessages,
   onSend,
+  onToggleWebSearch,
   onStop,
   onOpenKeyVault,
   onInspectContext,
 }: ComposerProps) {
+  const searchSupported = supportsNativeWebSearch(activeKey, activeModel || activeKey?.defaultModel || '')
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -192,6 +199,28 @@ export function Composer({
               title="Attach image, code, or text file"
             >
               <Paperclip className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleWebSearch}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer shrink-0 ${
+                webSearchEnabled && searchSupported
+                  ? 'border-sky-500/45 bg-sky-500/15 text-sky-400'
+                  : webSearchEnabled && !searchSupported
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                    : 'border-transparent text-[var(--ux-text-muted)] hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)]'
+              }`}
+              title={
+                searchSupported
+                  ? activeKey?.providerId === 'gemini'
+                    ? 'Toggle live Google Search grounding (Gemini)'
+                    : 'Toggle live Browser Search (Groq GPT-OSS)'
+                  : 'Web search works natively with Gemini or Groq GPT-OSS models'
+              }
+            >
+              <Globe className="h-3.5 w-3.5" />
+              <span className="hidden xs:inline sm:inline">Search</span>
             </button>
 
             <button

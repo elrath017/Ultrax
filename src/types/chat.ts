@@ -86,6 +86,11 @@ export interface SwitchContextMeta {
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 
+export interface WebSearchSource {
+  title: string
+  url: string
+}
+
 export interface ChatMessage {
   id: string
   role: MessageRole
@@ -99,6 +104,9 @@ export interface ChatMessage {
   keyLabel?: string
   model?: string
   reasoning?: string
+  /** Web search citations returned by Gemini Google Search grounding */
+  sources?: WebSearchSource[]
+  searchQueries?: string[]
   /** If this turn happened immediately after switching keys/models */
   switchMeta?: SwitchContextMeta
   /** Error state for failed turns so user can retry with another key */
