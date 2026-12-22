@@ -9,12 +9,14 @@ export type ProviderId =
   | 'cohere'
   | 'huggingface'
   | 'together'
+  | 'inferway'
   | 'openai'
   | 'anthropic'
   | 'ollama'
+  | 'gradio'
   | 'custom'
 
-export type ApiFormat = 'openai' | 'gemini' | 'anthropic'
+export type ApiFormat = 'openai' | 'gemini' | 'anthropic' | 'gradio'
 
 export interface ModelOption {
   id: string
@@ -22,6 +24,7 @@ export interface ModelOption {
   free?: boolean
   reasoning?: boolean
   vision?: boolean
+  image?: boolean
   contextWindow?: string
 }
 
@@ -54,6 +57,7 @@ export interface ApiKeyProfile {
   defaultModel: string
   customModels: string[]
   enabled: boolean
+  pinned?: boolean
   useProxy: boolean
   createdAt: number
   lastUsedAt?: number
@@ -106,6 +110,12 @@ export interface WebSearchConfig {
   maxResults: number
 }
 
+export interface GeneratedMedia {
+  kind: 'image' | 'audio' | 'video'
+  url: string
+  name?: string
+}
+
 export interface ChatMessage {
   id: string
   role: MessageRole
@@ -113,6 +123,8 @@ export interface ChatMessage {
   timestamp: number
   /** Attachments included on user messages */
   attachments?: Attachment[]
+  /** Generated image/audio/video outputs (e.g. from HF Gradio Spaces) */
+  media?: GeneratedMedia[]
   /** Metadata about which key/model generated an assistant response */
   providerId?: ProviderId
   keyProfileId?: string

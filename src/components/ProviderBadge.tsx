@@ -127,6 +127,21 @@ function getProviderGlyph(providerId: ProviderId): ReactNode {
         </svg>
       )
 
+    case 'inferway':
+      // Clean geometric upward prism / pathway mark for Inferway AI
+      return (
+        <svg viewBox="0 0 24 24" fill="none" className="h-[66%] w-[66%]" aria-hidden="true">
+          <path
+            d="M12 4v16M7 9l5-5 5 5M5.5 14.5h13"
+            stroke="currentColor"
+            strokeWidth="2.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="12" cy="19.2" r="1.4" fill="currentColor" />
+        </svg>
+      )
+
     case 'deepseek':
       // Stylized whale/wave emblem for DeepSeek
       return (
@@ -175,6 +190,25 @@ function getProviderGlyph(providerId: ProviderId): ReactNode {
         </svg>
       )
 
+    case 'gradio':
+      // Minimal orange hexagonal/node emblem for Gradio Spaces
+      return (
+        <svg viewBox="0 0 24 24" fill="none" className="h-[68%] w-[68%]" aria-hidden="true">
+          <path
+            d="M4.5 9.2 12 4.8l7.5 4.4v5.6L12 19.2l-7.5-4.4V9.2Z"
+            stroke="currentColor"
+            strokeWidth="2.1"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M4.5 9.2 12 13.5l7.5-4.3M12 13.5v5.7"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinejoin="round"
+          />
+        </svg>
+      )
+
     case 'custom':
     default:
       // Sleek plug / sparkles icon for custom OpenAI-compatible endpoints
@@ -200,6 +234,10 @@ function getBadgeBackground(providerId: ProviderId): string {
       return 'linear-gradient(135deg, #334155 0%, #0F172A 100%)'
     case 'huggingface':
       return 'linear-gradient(135deg, #F59E0B 0%, #EA580C 100%)'
+    case 'gradio':
+      return 'linear-gradient(135deg, #F59E0B 0%, #D97706 100%)'
+    case 'inferway':
+      return 'linear-gradient(135deg, #9333EA 0%, #EC4899 100%)'
     default:
       return getProviderPreset(providerId).color
   }

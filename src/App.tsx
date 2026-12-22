@@ -16,10 +16,20 @@ import { ModelSwitcher } from './components/ModelSwitcher'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
 import { WelcomeScreen } from './components/WelcomeScreen'
+import {
+  detectGradioSpaceCategory,
+  getGradioFallbackPresets,
+} from './config/gradioSpaces'
 import { getProviderPreset } from './config/providers'
-import { fetchProviderModels, ProviderApiError, sendChatCompletion } from './lib/aiClient'
+import {
+  fetchProviderModels,
+  isOpenAIImageModel,
+  ProviderApiError,
+  sendChatCompletion,
+} from './lib/aiClient'
 import {
   deleteConversationFromCloud,
+  fetchAllCloudConversations,
   fetchCloudSettings,
   fetchEncryptedVaultBlob,
   pushConversationToCloud,
@@ -51,12 +61,14 @@ import {
   loadKeyProfiles,
   loadSearchConfig,
   loadSettings,
+  loadSyncedChatIds,
   saveActiveChatId,
   saveActiveKeyId,
   saveConversations,
   saveKeyProfiles,
   saveSearchConfig,
   saveSettings,
+  saveSyncedChatIds,
   triggerFileDownload,
 } from './lib/storage'
 import {
@@ -89,6 +101,7 @@ function getVaultFingerprint(profiles: ApiKeyProfile[], searchConfig?: WebSearch
       defaultModel: k.defaultModel,
       customModels: k.customModels,
       enabled: k.enabled,
+      pinned: Boolean(k.pinned),
       useProxy: k.useProxy,
     })),
     searchConfig: searchConfig
@@ -152,6 +165,8 @@ export function App() {
   const bottomAnchorRef = useRef<HTMLDivElement>(null)
   const shouldAutoScrollRef = useRef(true)
   const lastPushedMapRef = useRef<Map<string, number>>(new Map())
+  const knownSyncedIdsRef = useRef<Set<string>>(new Set())
+  const initialCloudLoadDoneRef = useRef(false)
   const lastSyncedVaultFpRef = useRef<string | null>(null)
   const conversationsRef = useRef<Conversation[]>(conversations)
   conversationsRef.current = conversations
@@ -160,7 +175,13 @@ export function App() {
   const searchConfigRef = useRef<WebSearchConfig>(searchConfig)
   searchConfigRef.current = searchConfig
 
-  const enabledKeys = useMemo(() => keyProfiles.filter((k) => k.enabled), [keyProfiles])
+  const enabledKeys = useMemo(
+    () =>
+      keyProfiles
+        .filter((k) => k.enabled)
+        .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))),
+    [keyProfiles],
+  )
 
   const activeKey = useMemo(() => {
     if (enabledKeys.length === 0) return null
@@ -236,6 +257,8 @@ export function App() {
         setVaultHandle(null)
         lastSyncedVaultFpRef.current = null
         lastPushedMapRef.current.clear()
+        knownSyncedIdsRef.current.clear()
+        initialCloudLoadDoneRef.current = false
       }
     })
   }, [])
@@ -244,6 +267,8 @@ export function App() {
   useEffect(() => {
     if (!cloudUser) return
     const uid = cloudUser.uid
+    knownSyncedIdsRef.current = loadSyncedChatIds(uid)
+    initialCloudLoadDoneRef.current = false
     setSyncStatus('syncing')
     setSyncError(null)
 
@@ -297,14 +322,42 @@ export function App() {
 
     const unsubscribe = subscribeToCloudConversations(
       uid,
-      (cloudChats) => {
+      ({ conversations: cloudChats, removedIds, fromCache }) => {
+        const cloudIds = new Set(cloudChats.map((c) => c.id))
+        const deletedIds = new Set<string>(removedIds)
+
+        // Authoritative server snapshot: any chat previously synced that is no longer
+        // present on the server was deleted on another device — remove it locally!
+        if (!fromCache) {
+          initialCloudLoadDoneRef.current = true
+          for (const knownId of knownSyncedIdsRef.current) {
+            if (!cloudIds.has(knownId)) {
+              deletedIds.add(knownId)
+            }
+          }
+        }
+
+        if (deletedIds.size > 0) {
+          for (const delId of deletedIds) {
+            lastPushedMapRef.current.delete(delId)
+            knownSyncedIdsRef.current.delete(delId)
+          }
+          setActiveChatId((curr) => (curr && deletedIds.has(curr) ? null : curr))
+        }
+
+        for (const cc of cloudChats) {
+          lastPushedMapRef.current.set(cc.id, cc.updatedAt)
+          knownSyncedIdsRef.current.add(cc.id)
+        }
+        saveSyncedChatIds(uid, knownSyncedIdsRef.current)
+
         setConversations((localChats) => {
           const merged = new Map<string, Conversation>()
           for (const lc of localChats) {
+            if (deletedIds.has(lc.id)) continue
             merged.set(lc.id, lc)
           }
           for (const cc of cloudChats) {
-            lastPushedMapRef.current.set(cc.id, cc.updatedAt)
             const existing = merged.get(cc.id)
             // Don't overwrite an actively streaming local chat
             if (existing?.messages.some((m) => m.isStreaming)) continue
@@ -332,6 +385,8 @@ export function App() {
   // Debounced auto-push of changed non-streaming conversations to Firestore
   useEffect(() => {
     if (!cloudUser || isGenerating) return
+    // Wait for first authoritative server snapshot so offline devices never resurrect deleted chats
+    if (!initialCloudLoadDoneRef.current) return
     const uid = cloudUser.uid
     const timer = window.setTimeout(() => {
       const pending = conversations.filter((conv) => {
@@ -347,9 +402,11 @@ export function App() {
         pending.map(async (conv) => {
           await pushConversationToCloud(uid, conv)
           lastPushedMapRef.current.set(conv.id, conv.updatedAt)
+          knownSyncedIdsRef.current.add(conv.id)
         }),
       )
         .then(() => {
+          saveSyncedChatIds(uid, knownSyncedIdsRef.current)
           setSyncStatus('synced')
           setSyncError(null)
         })
@@ -517,6 +574,10 @@ export function App() {
     setKeyProfiles((prev) => prev.map((k) => (k.id === id ? { ...k, enabled: !k.enabled } : k)))
   }, [])
 
+  const handleTogglePinKey = useCallback((id: string) => {
+    setKeyProfiles((prev) => prev.map((k) => (k.id === id ? { ...k, pinned: !k.pinned } : k)))
+  }, [])
+
   const handleSyncModels = useCallback(
     async (keyId: string) => {
       const target = keyProfiles.find((k) => k.id === keyId)
@@ -639,7 +700,9 @@ export function App() {
         .reverse()
         .find((m) => m.role === 'user' && m.content.trim())
 
+      const isImageGen = isOpenAIImageModel(targetKey.providerId, targetModel)
       if (
+        !isImageGen &&
         webSearchEnabled &&
         searchConfig.provider !== 'native' &&
         hasExternalSearchKey(searchConfig) &&
@@ -710,7 +773,7 @@ export function App() {
           preferLocalProxy: settings.preferLocalProxy,
           signal: controller.signal,
           callbacks: {
-            onChunk: (fullText, fullReasoning, grounding) => {
+            onChunk: (fullText, fullReasoning, grounding, media) => {
               updateConversation(convSnapshot.id, (c) => ({
                 ...c,
                 messages: c.messages.map((m) =>
@@ -721,6 +784,7 @@ export function App() {
                         reasoning: fullReasoning,
                         sources: externalSources ?? grounding?.sources,
                         searchQueries: externalQueries ?? grounding?.searchQueries,
+                        media,
                         isStreaming: true,
                       }
                     : m,
@@ -737,10 +801,12 @@ export function App() {
             m.id === assistantMsgId
               ? {
                   ...m,
-                  content: result.content || '(Empty response)',
+                  content:
+                    result.content || (result.media && result.media.length > 0 ? '' : '(Empty response)'),
                   reasoning: result.reasoning,
                   sources: externalSources ?? result.grounding?.sources,
                   searchQueries: externalQueries ?? result.grounding?.searchQueries,
+                  media: result.media,
                   isStreaming: false,
                 }
               : m,
@@ -781,9 +847,72 @@ export function App() {
           ),
         )
 
-        // Auto-fallback to next enabled key if rate-limited!
+        // Automatic fallback switching for Gradio Spaces (sleep / error / timeout / 429 / empty)
+        // Strictly stays within the same category (Chat->Chat, Image->Image, Video->Video, TTS->TTS)
+        // and NEVER sends a private non-Gradio chat to a public third-party Gradio Space.
         const nextTried = [...triedKeyIds, targetKey.id]
-        if (isRateLimit && settings.autoFallbackOnRateLimit) {
+        if (targetKey.providerId === 'gradio' && nextTried.length <= 4) {
+          const category = detectGradioSpaceCategory(targetKey.baseUrl, targetModel)
+          const triedSpaceUrls = new Set(
+            nextTried
+              .map((id) => {
+                if (id.startsWith('gradio_auto:')) return id.slice('gradio_auto:'.length)
+                return keyProfiles.find((k) => k.id === id)?.baseUrl ?? ''
+              })
+              .filter(Boolean)
+              .map((s) => s.trim().toLowerCase()),
+          )
+
+          // 1) Try another enabled user-added Gradio profile in the same category
+          const altUserGradio = enabledKeys.find(
+            (k) =>
+              k.providerId === 'gradio' &&
+              !nextTried.includes(k.id) &&
+              !triedSpaceUrls.has(k.baseUrl.trim().toLowerCase()) &&
+              detectGradioSpaceCategory(k.baseUrl, k.defaultModel) === category,
+          )
+          if (altUserGradio) {
+            showToast(`${targetKey.label} failed — switching to ${altUserGradio.label}…`)
+            await runGeneration(
+              convSnapshot,
+              altUserGradio,
+              altUserGradio.defaultModel,
+              assistantMsgId,
+              nextTried,
+            )
+            return
+          }
+
+          // 2) Otherwise rotate through the curated Gradio Space pool in the same category
+          const nextPreset = getGradioFallbackPresets(category, Array.from(triedSpaceUrls))[0]
+          if (nextPreset) {
+            const syntheticKey: ApiKeyProfile = {
+              id: `gradio_auto:${nextPreset.space}`,
+              label: nextPreset.label,
+              providerId: 'gradio',
+              apiKey: targetKey.apiKey, // reuse optional HF token if user supplied one
+              baseUrl: nextPreset.space,
+              defaultModel: nextPreset.endpoint,
+              customModels: [],
+              enabled: true,
+              useProxy: targetKey.useProxy,
+              createdAt: Date.now(),
+            }
+            showToast(`${targetKey.label} unavailable — auto-switching to ${nextPreset.label}…`)
+            await runGeneration(
+              convSnapshot,
+              syntheticKey,
+              nextPreset.endpoint,
+              assistantMsgId,
+              nextTried,
+            )
+            return
+          }
+        }
+
+        // Auto-fallback to next enabled key if rate-limited!
+        // Never fall back from an image generation model to a text-only chat model.
+        if (isRateLimit && !isImageGen && settings.autoFallbackOnRateLimit) {
           const fallback = getNextFallbackKey(nextTried)
           if (fallback) {
             showToast(
@@ -823,7 +952,7 @@ export function App() {
         }
       }
     },
-    [settings, searchConfig, webSearchEnabled, updateConversation, getNextFallbackKey, showToast],
+    [settings, searchConfig, webSearchEnabled, keyProfiles, enabledKeys, updateConversation, getNextFallbackKey, showToast],
   )
 
   const handleSend = useCallback(
@@ -965,7 +1094,9 @@ export function App() {
     (id: string) => {
       setConversations((prev) => prev.filter((c) => c.id !== id))
       lastPushedMapRef.current.delete(id)
+      knownSyncedIdsRef.current.delete(id)
       if (cloudUser) {
+        saveSyncedChatIds(cloudUser.uid, knownSyncedIdsRef.current)
         deleteConversationFromCloud(cloudUser.uid, id).catch(() => {})
       }
       if (activeChatId === id) {
@@ -1005,11 +1136,34 @@ export function App() {
       list.map(async (conv) => {
         await pushConversationToCloud(uid, conv)
         lastPushedMapRef.current.set(conv.id, conv.updatedAt)
+        knownSyncedIdsRef.current.add(conv.id)
       }),
     )
+    saveSyncedChatIds(uid, knownSyncedIdsRef.current)
     await pushSettingsToCloud(uid, settings, cloudUser.email, cloudUser.displayName)
     setSyncStatus('synced')
   }, [cloudUser, settings])
+
+  const handleReplaceLocalWithCloud = useCallback(async () => {
+    if (!cloudUser) return
+    const uid = cloudUser.uid
+    setSyncStatus('syncing')
+    const cloudChats = await fetchAllCloudConversations(uid)
+    lastPushedMapRef.current.clear()
+    knownSyncedIdsRef.current.clear()
+    for (const cc of cloudChats) {
+      lastPushedMapRef.current.set(cc.id, cc.updatedAt)
+      knownSyncedIdsRef.current.add(cc.id)
+    }
+    saveSyncedChatIds(uid, knownSyncedIdsRef.current)
+    initialCloudLoadDoneRef.current = true
+    setConversations(cloudChats)
+    setActiveChatId((curr) =>
+      curr && cloudChats.some((c) => c.id === curr) ? curr : null,
+    )
+    setSyncStatus('synced')
+    showToast(`Matched cloud (${cloudChats.length} chat(s))`)
+  }, [cloudUser, showToast])
 
   const handleEncryptAndUploadVault = useCallback(
     async (passphrase: string, rememberOnDevice: boolean) => {
@@ -1155,7 +1309,7 @@ export function App() {
   const hasAlternateKey = enabledKeys.length > 1
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--ux-bg)] text-[var(--ux-text)]">
+    <div className="flex h-dvh w-full overflow-hidden bg-[var(--ux-bg)] text-[var(--ux-text)]">
       {/* Sidebar */}
       <Sidebar
         conversations={conversations}
@@ -1189,7 +1343,7 @@ export function App() {
       {/* Main chat pane */}
       <main className="relative flex min-w-0 flex-1 flex-col">
         {/* Top bar */}
-        <header className="relative z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--ux-border)] bg-[var(--ux-bg)]/85 px-3 sm:px-4 backdrop-blur-md">
+        <header className="relative z-20 flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--ux-border)] bg-[var(--ux-bg)]/85 px-2.5 sm:px-4 pt-[env(safe-area-inset-top)] backdrop-blur-md">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
@@ -1213,6 +1367,7 @@ export function App() {
               hasMessages={Boolean(activeConversation?.messages.length)}
               onSelect={handleSelectKeyAndModel}
               onSyncModels={handleSyncModels}
+              onTogglePinKey={handleTogglePinKey}
               onOpenKeyVault={() => {
                 setKeyVaultPreselect(undefined)
                 setKeyVaultOpen(true)
@@ -1359,6 +1514,7 @@ export function App() {
         onSaveKey={handleSaveKey}
         onDeleteKey={handleDeleteKey}
         onToggleKey={handleToggleKey}
+        onTogglePinKey={handleTogglePinKey}
         onSetActiveKey={(id) => {
           const target = keyProfiles.find((k) => k.id === id)
           if (target) {
@@ -1415,6 +1571,7 @@ export function App() {
         onSignInGoogle={handleSignInGoogle}
         onSignOut={handleSignOutCloud}
         onPushAllChats={handlePushAllChats}
+        onReplaceLocalWithCloud={handleReplaceLocalWithCloud}
         onEncryptAndUploadVault={handleEncryptAndUploadVault}
         onDecryptAndLoadVault={handleDecryptAndLoadVault}
         onLockVault={handleLockVault}

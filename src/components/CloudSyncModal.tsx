@@ -32,6 +32,7 @@ interface CloudSyncModalProps {
   onSignInGoogle: () => Promise<void>
   onSignOut: () => Promise<void>
   onPushAllChats: () => Promise<void>
+  onReplaceLocalWithCloud: () => Promise<void>
   onEncryptAndUploadVault: (passphrase: string, rememberOnDevice: boolean) => Promise<void>
   onDecryptAndLoadVault: (passphrase: string, rememberOnDevice: boolean) => Promise<void>
   onLockVault: () => Promise<void>
@@ -53,6 +54,7 @@ export function CloudSyncModal({
   onSignInGoogle,
   onSignOut,
   onPushAllChats,
+  onReplaceLocalWithCloud,
   onEncryptAndUploadVault,
   onDecryptAndLoadVault,
   onLockVault,
@@ -85,7 +87,7 @@ export function CloudSyncModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-6 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] shadow-2xl ultrax-animate-in">
+      <div className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] shadow-2xl ultrax-animate-in">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[var(--ux-border)] px-5 py-4">
           <div className="flex items-center gap-3">
@@ -194,37 +196,55 @@ export function CloudSyncModal({
               </div>
 
               {/* Chat Sync Status */}
-              <div className="flex items-center justify-between rounded-2xl border border-[var(--ux-border)] bg-[var(--ux-bg)]/45 p-3.5">
-                <div className="space-y-0.5">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ux-text)]">
-                    <span
-                      className={`h-2 w-2 rounded-full ${
-                        syncStatus === 'synced'
-                          ? 'bg-emerald-400'
-                          : syncStatus === 'syncing'
-                            ? 'bg-indigo-400 animate-pulse'
-                            : 'bg-rose-400'
-                      }`}
-                    />
-                    {syncStatus === 'synced'
-                      ? 'Chats synced live'
-                      : syncStatus === 'syncing'
-                        ? 'Syncing chats…'
-                        : 'Sync issue'}
-                  </div>
-                  <div className="text-[11px] text-[var(--ux-text-muted)]">
-                    {localChatCount} chat(s) locally · Text & code files sync automatically
+              <div className="rounded-2xl border border-[var(--ux-border)] bg-[var(--ux-bg)]/45 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ux-text)]">
+                      <span
+                        className={`h-2 w-2 rounded-full shrink-0 ${
+                          syncStatus === 'synced'
+                            ? 'bg-emerald-400'
+                            : syncStatus === 'syncing'
+                              ? 'bg-indigo-400 animate-pulse'
+                              : 'bg-rose-400'
+                        }`}
+                      />
+                      {syncStatus === 'synced'
+                        ? 'Chats & deletions synced live'
+                        : syncStatus === 'syncing'
+                          ? 'Syncing chats…'
+                          : 'Sync issue'}
+                    </div>
+                    <div className="text-[11px] text-[var(--ux-text-muted)]">
+                      {localChatCount} chat(s) on this device · Text &amp; code files sync automatically
+                    </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => runAction(onPushAllChats, 'All local chats uploaded to cloud.')}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500/15 px-3 py-1.5 text-[11px] font-semibold text-indigo-400 hover:bg-indigo-500 hover:text-white transition cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3 w-3 ${busy ? 'animate-spin' : ''}`} />
-                  Sync now
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => runAction(onPushAllChats, 'All local chats uploaded to cloud.')}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-500/15 px-3 py-1.5 text-[11px] font-semibold text-indigo-400 hover:bg-indigo-500 hover:text-white transition cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${busy ? 'animate-spin' : ''}`} />
+                    Sync now
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      runAction(
+                        onReplaceLocalWithCloud,
+                        'Local chat list replaced with exact cloud chats.',
+                      )
+                    }
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-1.5 text-[11px] font-medium text-[var(--ux-text-secondary)] hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] transition cursor-pointer disabled:opacity-50"
+                    title="Removes any stale local chats that were deleted on another device"
+                  >
+                    Match cloud list
+                  </button>
+                </div>
               </div>
 
               {syncError && (

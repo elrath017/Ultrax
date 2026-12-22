@@ -158,9 +158,9 @@ export function ChatMessageItem({
             </div>
           )}
 
-          {/* User hover actions */}
+          {/* User hover/touch actions */}
           {!isEditing && (
-            <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+            <div className="flex items-center gap-1 opacity-75 lg:opacity-0 transition lg:group-hover:opacity-100">
               <button
                 type="button"
                 onClick={handleCopy}
@@ -204,7 +204,7 @@ export function ChatMessageItem({
             )}
           </div>
 
-          <div className="min-w-0 flex-1 space-y-2">
+          <div className="min-w-0 flex-1 overflow-x-hidden space-y-2">
             {/* Attribution line */}
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
               <span className="font-semibold text-[var(--ux-text)]">
@@ -213,6 +213,15 @@ export function ChatMessageItem({
               {message.model && (
                 <span className="rounded-md bg-[var(--ux-surface)] border border-[var(--ux-border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ux-text-muted)]">
                   {message.model}
+                </span>
+              )}
+              {message.providerId === 'gradio' && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-400"
+                  title="Response came from a public third-party Hugging Face Space"
+                >
+                  <AlertTriangle className="h-2.5 w-2.5" />
+                  3rd-party Space
                 </span>
               )}
               {message.isStreaming && (
@@ -291,7 +300,101 @@ export function ChatMessageItem({
                 <span className="h-2 w-2 rounded-full bg-cyan-400 ultrax-dot" />
               </div>
             ) : (
-              <MarkdownRenderer content={message.content} isStreaming={message.isStreaming} />
+              <>
+                {message.content && (
+                  <MarkdownRenderer content={message.content} isStreaming={message.isStreaming} />
+                )}
+                {message.media && message.media.length > 0 && (
+                  <div className="mt-2.5 space-y-2.5">
+                    {message.media.map((item, idx) =>
+                      item.kind === 'image' ? (
+                        item.url ? (
+                          <div
+                            key={`${item.url.slice(0, 64)}-${idx}`}
+                            className="overflow-hidden rounded-2xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)]/60 max-w-md"
+                          >
+                            {item.url.startsWith('data:') ? (
+                              <img
+                                src={item.url}
+                                alt={item.name || 'Generated image'}
+                                className="w-full h-auto object-contain"
+                              />
+                            ) : (
+                              <a href={item.url} target="_blank" rel="noopener noreferrer">
+                                <img
+                                  src={item.url}
+                                  alt={item.name || 'Generated image'}
+                                  className="w-full h-auto object-contain"
+                                />
+                              </a>
+                            )}
+                            <div className="flex items-center justify-between px-3 py-1.5 text-[11px] text-[var(--ux-text-muted)] border-t border-[var(--ux-border)]">
+                              <span className="truncate">{item.name || 'Generated image'}</span>
+                              <a
+                                href={item.url}
+                                download={item.url.startsWith('data:') ? (item.name || 'ultrax-image.png') : undefined}
+                                target={item.url.startsWith('data:') ? undefined : '_blank'}
+                                rel={item.url.startsWith('data:') ? undefined : 'noopener noreferrer'}
+                                className="text-indigo-400 hover:underline shrink-0 ml-2"
+                              >
+                                {item.url.startsWith('data:') ? 'Download' : 'Open'}
+                              </a>
+                            </div>
+                          </div>
+                        ) : (
+                          <div
+                            key={`stripped-${idx}`}
+                            className="rounded-2xl border border-dashed border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3.5 py-3 text-xs text-[var(--ux-text-muted)] max-w-md"
+                          >
+                            {item.name || 'Generated image'} — stored locally on the device that generated it.
+                          </div>
+                        )
+                      ) : item.kind === 'video' ? (
+                        <div
+                          key={`${item.url}-${idx}`}
+                          className="overflow-hidden rounded-2xl border border-[var(--ux-border-strong)] bg-black max-w-lg"
+                        >
+                          <video
+                            src={item.url}
+                            controls
+                            playsInline
+                            className="w-full h-auto max-h-[380px]"
+                          />
+                          <div className="flex items-center justify-between bg-[var(--ux-surface)] px-3 py-1.5 text-[11px] text-[var(--ux-text-muted)] border-t border-[var(--ux-border)]">
+                            <span className="truncate">{item.name || 'Generated video'}</span>
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-indigo-400 hover:underline shrink-0 ml-2"
+                            >
+                              Download
+                            </a>
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          key={`${item.url}-${idx}`}
+                          className="rounded-2xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] p-3 space-y-2 max-w-md"
+                        >
+                          <audio src={item.url} controls className="w-full" />
+                          <div className="flex items-center justify-between text-[11px] text-[var(--ux-text-muted)]">
+                            <span className="truncate">{item.name || 'Generated audio / TTS'}</span>
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-indigo-400 hover:underline shrink-0 ml-2"
+                            >
+                              Download
+                            </a>
+                          </div>
+                        </div>
+                      ),
+                    )}
+                  </div>
+                )}
+              </>
             )}
 
             {/* Web search sources / citations */}
@@ -359,7 +462,7 @@ export function ChatMessageItem({
             {!message.isStreaming && !message.error && (
               <div
                 className={`flex flex-wrap items-center gap-1 pt-0.5 transition ${
-                  isLastAssistant ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                  isLastAssistant ? 'opacity-100' : 'opacity-70 lg:opacity-0 lg:group-hover:opacity-100'
                 }`}
               >
                 <button

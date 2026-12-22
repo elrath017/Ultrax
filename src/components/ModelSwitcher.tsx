@@ -5,6 +5,7 @@ import {
   ChevronDown,
   KeyRound,
   Loader2,
+  Pin,
   Plus,
   RefreshCw,
   Sparkles,
@@ -21,6 +22,7 @@ interface ModelSwitcherProps {
   hasMessages: boolean
   onSelect: (keyId: string, model: string) => void
   onSyncModels: (keyId: string) => Promise<void>
+  onTogglePinKey: (keyId: string) => void
   onOpenKeyVault: () => void
 }
 
@@ -31,6 +33,7 @@ export function ModelSwitcher({
   hasMessages,
   onSelect,
   onSyncModels,
+  onTogglePinKey,
   onOpenKeyVault,
 }: ModelSwitcherProps) {
   const [open, setOpen] = useState(false)
@@ -39,7 +42,9 @@ export function ModelSwitcher({
   const [syncingKeyId, setSyncingKeyId] = useState<string | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
 
-  const enabledKeys = keyProfiles.filter((k) => k.enabled)
+  const enabledKeys = keyProfiles
+    .filter((k) => k.enabled)
+    .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
   const activeKey = enabledKeys.find((k) => k.id === activeKeyId) ?? enabledKeys[0] ?? null
   const displayModel = activeModel || activeKey?.defaultModel || ''
 
@@ -75,7 +80,7 @@ export function ModelSwitcher({
             return next
           })
         }}
-        className="group flex items-center gap-2 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] px-3 py-1.5 text-left transition hover:border-[var(--ux-border-strong)] hover:bg-[var(--ux-surface-hover)] cursor-pointer max-w-[300px] sm:max-w-[380px]"
+        className="group flex items-center gap-2 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 sm:px-3 py-1.5 text-left transition hover:border-[var(--ux-border-strong)] hover:bg-[var(--ux-surface-hover)] cursor-pointer max-w-[calc(100vw-155px)] sm:max-w-[380px]"
       >
         {activeKey ? (
           <>
@@ -106,7 +111,7 @@ export function ModelSwitcher({
       </button>
 
       {open && (
-        <div className="absolute left-0 top-[calc(100%+8px)] z-50 w-[330px] sm:w-[390px] overflow-hidden rounded-2xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface-elevated)] shadow-2xl shadow-black/40 ultrax-animate-in">
+        <div className="fixed inset-x-3 top-[calc(3.5rem+env(safe-area-inset-top)+0.5rem)] z-50 sm:absolute sm:inset-x-auto sm:left-0 sm:top-[calc(100%+8px)] sm:w-[390px] max-h-[calc(100dvh-5.5rem)] flex flex-col overflow-hidden rounded-2xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface-elevated)] shadow-2xl shadow-black/40 ultrax-animate-in">
           <div className="border-b border-[var(--ux-border)] px-3.5 py-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ux-text-muted)]">
@@ -121,7 +126,7 @@ export function ModelSwitcher({
             </div>
           </div>
 
-          <div className="max-h-[360px] overflow-y-auto p-2 space-y-2">
+          <div className="min-h-0 flex-1 max-h-[55dvh] sm:max-h-[360px] overflow-y-auto p-2 space-y-2">
             {enabledKeys.length === 0 ? (
               <div className="px-3 py-6 text-center">
                 <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
@@ -172,9 +177,17 @@ export function ModelSwitcher({
                         <ProviderBadge providerId={keyProfile.providerId} size="sm" />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
+                            {keyProfile.pinned && (
+                              <Pin className="h-2.5 w-2.5 text-indigo-400 fill-indigo-400 shrink-0" />
+                            )}
                             <span className="truncate text-xs font-semibold text-[var(--ux-text)]">
                               {keyProfile.label}
                             </span>
+                            {keyProfile.providerId === 'gradio' && (
+                              <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-400 shrink-0">
+                                3rd-party
+                              </span>
+                            )}
                             {isActiveKey && (
                               <span className="rounded-full bg-indigo-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-indigo-400 shrink-0">
                                 Active
@@ -187,7 +200,22 @@ export function ModelSwitcher({
                         </div>
                       </button>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onTogglePinKey(keyProfile.id)
+                          }}
+                          className={`rounded-md p-1 transition cursor-pointer ${
+                            keyProfile.pinned
+                              ? 'text-indigo-400 hover:bg-indigo-500/15'
+                              : 'text-[var(--ux-text-muted)] hover:bg-[var(--ux-surface-hover)] hover:text-indigo-400'
+                          }`}
+                          title={keyProfile.pinned ? 'Unpin key' : 'Pin key to top'}
+                        >
+                          <Pin className={`h-3 w-3 ${keyProfile.pinned ? 'fill-current' : ''}`} />
+                        </button>
                         <button
                           type="button"
                           onClick={async (e) => {
@@ -242,6 +270,11 @@ export function ModelSwitcher({
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {currentModelMeta?.image && (
+                            <span className="rounded bg-fuchsia-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-fuchsia-400">
+                              Image
+                            </span>
+                          )}
                           {currentModelMeta?.free && (
                             <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-emerald-400">
                               Free
@@ -287,6 +320,11 @@ export function ModelSwitcher({
                                   )}
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
+                                  {presetMeta?.image && (
+                                    <span className="rounded bg-fuchsia-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-fuchsia-400">
+                                      Image
+                                    </span>
+                                  )}
                                   {presetMeta?.reasoning && (
                                     <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-violet-400">
                                       Think
@@ -329,7 +367,7 @@ export function ModelSwitcher({
                 value={customModelInput}
                 onChange={(e) => setCustomModelInput(e.target.value)}
                 placeholder={`Custom model ID for ${activeKey.label}…`}
-                className="flex-1 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)] px-2.5 py-1.5 text-xs font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500 focus:outline-none"
+                className="flex-1 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500 focus:outline-none"
               />
               <button
                 type="submit"

@@ -14,6 +14,7 @@ const STORAGE_KEYS = {
   searchConfig: 'ultrax_search_config_v1',
   activeChatId: 'ultrax_active_chat_id_v1',
   activeKeyId: 'ultrax_active_key_id_v1',
+  syncedChatIdsPrefix: 'ultrax_synced_chat_ids_v1_',
 } as const
 
 export const DEFAULT_SEARCH_CONFIG: WebSearchConfig = {
@@ -142,6 +143,15 @@ export function saveActiveKeyId(id: string | null): void {
   } catch {
     // ignore storage errors
   }
+}
+
+export function loadSyncedChatIds(userId: string): Set<string> {
+  const list = safeRead<string[]>(`${STORAGE_KEYS.syncedChatIdsPrefix}${userId}`, [])
+  return new Set(Array.isArray(list) ? list : [])
+}
+
+export function saveSyncedChatIds(userId: string, ids: Set<string>): void {
+  safeWrite(`${STORAGE_KEYS.syncedChatIdsPrefix}${userId}`, Array.from(ids))
 }
 
 export function buildExportBundle(

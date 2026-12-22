@@ -1,4 +1,11 @@
-import type { ApiKeyProfile, PreparedContextPayload, WebSearchSource } from '../types/chat'
+import type {
+  ApiKeyProfile,
+  GeneratedMedia,
+  PreparedContextPayload,
+  ProviderId,
+  WebSearchSource,
+} from '../types/chat'
+import { detectGradioSpaceCategory } from '../config/gradioSpaces'
 import { getProviderPreset } from '../config/providers'
 import { mergeConsecutiveTurns } from './contextHandoff'
 
@@ -8,8 +15,18 @@ export interface GroundingMeta {
 }
 
 export interface StreamCallbacks {
-  onChunk: (fullText: string, fullReasoning: string, grounding?: GroundingMeta) => void
-  onDone?: (fullText: string, fullReasoning: string, grounding?: GroundingMeta) => void
+  onChunk: (
+    fullText: string,
+    fullReasoning: string,
+    grounding?: GroundingMeta,
+    media?: GeneratedMedia[],
+  ) => void
+  onDone?: (
+    fullText: string,
+    fullReasoning: string,
+    grounding?: GroundingMeta,
+    media?: GeneratedMedia[],
+  ) => void
 }
 
 export function supportsNativeWebSearch(profile: ApiKeyProfile | null, model: string): boolean {
@@ -17,6 +34,14 @@ export function supportsNativeWebSearch(profile: ApiKeyProfile | null, model: st
   if (profile.providerId === 'gemini') return true
   if (profile.providerId === 'groq' && /gpt-oss/i.test(model)) return true
   return false
+}
+
+export function isOpenAIImageModel(providerId: ProviderId, model: string): boolean {
+  if (!model.trim() || providerId === 'gradio') return false
+  const preset = getProviderPreset(providerId)
+  if (preset.format !== 'openai') return false
+  if (preset.models.some((m) => m.id === model && m.image)) return true
+  return /inferway\/image-|dall-e|gpt-image|flux|sdxl|stable-diffusion|imagen-/i.test(model)
 }
 
 export class ProviderApiError extends Error {
@@ -261,7 +286,12 @@ export async function sendChatCompletion({
   preferLocalProxy,
   signal,
   callbacks,
-}: SendChatOptions): Promise<{ content: string; reasoning: string; grounding?: GroundingMeta }> {
+}: SendChatOptions): Promise<{
+  content: string
+  reasoning: string
+  grounding?: GroundingMeta
+  media?: GeneratedMedia[]
+}> {
   const preset = getProviderPreset(profile.providerId)
   const baseUrl = normalizeBaseUrl(profile.baseUrl || preset.baseUrl)
   const apiKey = profile.apiKey.trim()
@@ -306,6 +336,30 @@ export async function sendChatCompletion({
         callbacks,
       })
     }
+    if (preset.format === 'gradio') {
+      return await callGradioSpace({
+        baseUrl,
+        apiKey,
+        endpoint: model,
+        payload,
+        temperature,
+        useProxy,
+        signal,
+        callbacks,
+      })
+    }
+    if (isOpenAIImageModel(profile.providerId, model)) {
+      return await callOpenAIImageGeneration({
+        profile,
+        baseUrl,
+        apiKey,
+        model,
+        payload,
+        useProxy,
+        signal,
+        callbacks,
+      })
+    }
     return await callOpenAICompatible({
       profile,
       baseUrl,
@@ -335,6 +389,107 @@ export async function sendChatCompletion({
     }
     throw new ProviderApiError(message)
   }
+}
+
+async function callOpenAIImageGeneration(args: {
+  profile: ApiKeyProfile
+  baseUrl: string
+  apiKey: string
+  model: string
+  payload: PreparedContextPayload
+  useProxy: boolean
+  signal: AbortSignal
+  callbacks: StreamCallbacks
+}): Promise<{ content: string; reasoning: string; media?: GeneratedMedia[] }> {
+  const { profile, baseUrl, apiKey, model, payload, useProxy, signal, callbacks } = args
+
+  const prompt =
+    [...payload.messages].reverse().find((m) => m.role === 'user')?.content?.trim() ?? ''
+  if (!prompt) {
+    throw new ProviderApiError('Enter a text prompt to generate an image.')
+  }
+
+  const rootUrl = baseUrl
+    .replace(/\/chat\/completions$/, '')
+    .replace(/\/images\/generations$/, '')
+  const url = `${rootUrl}/images/generations`
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  }
+  if (apiKey) {
+    headers['Authorization'] = `Bearer ${apiKey}`
+  }
+  if (profile.providerId === 'openrouter') {
+    headers['HTTP-Referer'] = window.location.origin
+    headers['X-Title'] = 'Ultrax'
+  }
+
+  const body: Record<string, unknown> = {
+    model,
+    prompt,
+    n: 1,
+    size: '1024x1024',
+  }
+
+  const response = await smartFetch(
+    url,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    },
+    useProxy,
+  )
+
+  if (!response.ok) {
+    const errMsg = await parseErrorMessage(response)
+    throw new ProviderApiError(errMsg, response.status)
+  }
+
+  const json = (await response.json()) as {
+    data?: Array<{
+      url?: string
+      b64_json?: string
+      revised_prompt?: string
+    }>
+  }
+
+  const items = json.data ?? []
+  const media: GeneratedMedia[] = []
+  let revisedPrompt = ''
+
+  for (let i = 0; i < items.length; i++) {
+    const entry = items[i]
+    if (!revisedPrompt && entry.revised_prompt) {
+      revisedPrompt = entry.revised_prompt
+    }
+    if (entry.url && /^https?:\/\//i.test(entry.url)) {
+      media.push({
+        kind: 'image',
+        url: entry.url,
+        name: `${model.split('/').pop() || 'image'}-${i + 1}.png`,
+      })
+    } else if (entry.b64_json) {
+      media.push({
+        kind: 'image',
+        url: entry.b64_json.startsWith('data:')
+          ? entry.b64_json
+          : `data:image/png;base64,${entry.b64_json}`,
+        name: `${model.split('/').pop() || 'image'}-${i + 1}.png`,
+      })
+    }
+  }
+
+  if (media.length === 0) {
+    throw new ProviderApiError(`Image model "${model}" returned no image data.`)
+  }
+
+  const content = revisedPrompt ? `*${revisedPrompt}*` : ''
+  callbacks.onChunk(content, '', undefined, media)
+  callbacks.onDone?.(content, '', undefined, media)
+  return { content, reasoning: '', media }
 }
 
 async function callOpenAICompatible(args: {
@@ -711,7 +866,525 @@ async function callAnthropic(args: {
 }
 
 /**
- * Fetches live available model IDs from a provider's `/models` endpoint.
+ * Converts a Hugging Face Space identifier ("owner/space-name" or HF page URL)
+ * into its live Gradio host URL (`https://owner-space-name.hf.space`).
+ */
+export function normalizeGradioSpaceUrl(input: string): string {
+  const trimmed = input.trim().replace(/\/+$/, '')
+  if (!trimmed) return ''
+
+  // Direct *.hf.space or custom Gradio URL
+  if (/^https?:\/\//i.test(trimmed)) {
+    const hfPageMatch = /^https?:\/\/huggingface\.co\/spaces\/([^/]+)\/([^/?#]+)/i.exec(trimmed)
+    if (hfPageMatch) {
+      const slug = `${hfPageMatch[1]}-${hfPageMatch[2]}`
+        .toLowerCase()
+        .replace(/[^a-z0-9-]/g, '-')
+      return `https://${slug}.hf.space`
+    }
+    return trimmed
+  }
+
+  // Shorthand "owner/space-name"
+  const shortMatch = /^([^/\s]+)\/([^/\s]+)$/.exec(trimmed)
+  if (shortMatch) {
+    const slug = `${shortMatch[1]}-${shortMatch[2]}`
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '-')
+    return `https://${slug}.hf.space`
+  }
+
+  return `https://${trimmed}`
+}
+
+interface GradioParamInfo {
+  label?: string
+  parameter_name?: string
+  parameter_has_default?: boolean
+  parameter_default?: unknown
+  type?: { type?: string } | string
+  component?: string
+}
+
+interface GradioInfoResponse {
+  named_endpoints?: Record<string, { parameters?: GradioParamInfo[]; returns?: GradioParamInfo[] }>
+}
+
+function buildGradioHistoryPairs(
+  payload: PreparedContextPayload,
+): Array<[string, string | null]> {
+  const pairs: Array<[string, string | null]> = []
+  // Exclude the very last user turn (sent as the active message)
+  const history =
+    payload.messages.length > 0 && payload.messages[payload.messages.length - 1].role === 'user'
+      ? payload.messages.slice(0, -1)
+      : payload.messages
+
+  for (let i = 0; i < history.length; i++) {
+    const msg = history[i]
+    if (msg.role === 'user') {
+      const next = history[i + 1]
+      if (next && next.role === 'assistant') {
+        pairs.push([msg.content, next.content])
+        i++
+      } else {
+        pairs.push([msg.content, null])
+      }
+    }
+  }
+  return pairs
+}
+
+function buildGradioCombinedPrompt(payload: PreparedContextPayload): string {
+  const latest = payload.messages[payload.messages.length - 1]
+  const prior = payload.messages.slice(0, -1)
+
+  const parts: string[] = []
+  if (payload.systemInstruction.trim()) {
+    parts.push(`[System Instructions]\n${payload.systemInstruction.trim()}`)
+  }
+  if (prior.length > 0) {
+    const transcript = prior
+      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
+      .join('\n\n')
+    parts.push(`[Previous Conversation Context]\n${transcript}`)
+  }
+  if (latest?.content?.trim()) {
+    parts.push(prior.length > 0 ? `[Current User Message]\n${latest.content}` : latest.content)
+  }
+  return parts.join('\n\n')
+}
+
+function classifyMediaFromObject(
+  obj: Record<string, unknown>,
+  spaceUrl: string,
+): GeneratedMedia | null {
+  const rawUrl = typeof obj.url === 'string' ? obj.url : ''
+  const rawPath = typeof obj.path === 'string' ? obj.path : ''
+  const mime = typeof obj.mime_type === 'string' ? obj.mime_type.toLowerCase() : ''
+  const origName = typeof obj.orig_name === 'string' ? obj.orig_name : undefined
+
+  const candidateUrl =
+    rawUrl && /^https?:\/\//i.test(rawUrl)
+      ? rawUrl
+      : rawPath
+        ? `${spaceUrl}/gradio_api/file=${rawPath.replace(/^\/+/, '')}`
+        : ''
+
+  if (!candidateUrl) return null
+
+  const hint = `${mime} ${origName ?? ''} ${candidateUrl}`.toLowerCase()
+  if (mime.startsWith('image/') || /\.(png|jpe?g|webp|gif)(\?|$)/.test(hint)) {
+    return { kind: 'image', url: candidateUrl, name: origName }
+  }
+  if (mime.startsWith('video/') || /\.(mp4|webm|mov|mkv)(\?|$)/.test(hint)) {
+    return { kind: 'video', url: candidateUrl, name: origName }
+  }
+  if (mime.startsWith('audio/') || /\.(wav|mp3|ogg|flac|m4a)(\?|$)/.test(hint)) {
+    return { kind: 'audio', url: candidateUrl, name: origName }
+  }
+  return null
+}
+
+function extractGradioOutput(
+  outputData: unknown,
+  spaceUrl: string,
+): { text: string; media: GeneratedMedia[] } {
+  let text = ''
+  const media: GeneratedMedia[] = []
+  const seenUrls = new Set<string>()
+
+  const pushMedia = (item: GeneratedMedia | null) => {
+    if (!item || seenUrls.has(item.url)) return
+    seenUrls.add(item.url)
+    media.push(item)
+  }
+
+  const walk = (node: unknown) => {
+    if (!node) return
+    if (typeof node === 'string') {
+      if (/^https?:\/\/.*\.(png|jpe?g|webp|gif|mp4|webm|wav|mp3|ogg)(\?|$)/i.test(node)) {
+        const lower = node.toLowerCase()
+        const kind = /\.(mp4|webm)/.test(lower)
+          ? 'video'
+          : /\.(wav|mp3|ogg)/.test(lower)
+            ? 'audio'
+            : 'image'
+        pushMedia({ kind, url: node })
+      } else if (!text && node.trim()) {
+        text = node
+      }
+      return
+    }
+    if (Array.isArray(node)) {
+      if (node.length > 0) {
+        const last = node[node.length - 1]
+        if (Array.isArray(last) && typeof last[1] === 'string' && !text) {
+          text = last[1]
+        } else if (last && typeof last === 'object') {
+          const msgObj = last as { role?: string; content?: unknown }
+          if (typeof msgObj.content === 'string' && !text) {
+            text = msgObj.content
+          }
+        }
+      }
+      for (const item of node) {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const found = classifyMediaFromObject(item as Record<string, unknown>, spaceUrl)
+          if (found) pushMedia(found)
+        }
+      }
+      return
+    }
+    if (typeof node === 'object') {
+      const obj = node as Record<string, unknown>
+      const directMedia = classifyMediaFromObject(obj, spaceUrl)
+      if (directMedia) {
+        pushMedia(directMedia)
+        return
+      }
+      // Nested Gradio video/image wrappers: { video: { url }, image: { url } }
+      for (const nestedKey of ['video', 'image', 'audio', 'file']) {
+        if (obj[nestedKey] && typeof obj[nestedKey] === 'object') {
+          const nested = classifyMediaFromObject(
+            obj[nestedKey] as Record<string, unknown>,
+            spaceUrl,
+          )
+          if (nested) pushMedia(nested)
+        }
+      }
+      if (!text) {
+        if (typeof obj.text === 'string' && obj.text.trim()) text = obj.text
+        else if (typeof obj.content === 'string' && obj.content.trim()) text = obj.content
+        else if (typeof obj.value === 'string' && obj.value.trim()) text = obj.value
+      }
+    }
+  }
+
+  if (Array.isArray(outputData)) {
+    for (const item of outputData) walk(item)
+  } else {
+    walk(outputData)
+  }
+
+  return { text, media }
+}
+
+function buildGradioArgs(
+  params: GradioParamInfo[],
+  payload: PreparedContextPayload,
+  temperature: number,
+  isMediaMode: boolean,
+): unknown[] {
+  const latestUserText =
+    [...payload.messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+  const combinedPrompt = isMediaMode ? latestUserText : buildGradioCombinedPrompt(payload)
+  const historyPairs = buildGradioHistoryPairs(payload)
+  const hasHistoryParam = params.some((p) => {
+    const name = `${p.parameter_name ?? ''} ${p.label ?? ''} ${p.component ?? ''}`.toLowerCase()
+    return /history|chatbot|messages/.test(name)
+  })
+  const hasSystemParam = params.some((p) => {
+    const name = `${p.parameter_name ?? ''} ${p.label ?? ''}`.toLowerCase()
+    return /system/.test(name)
+  })
+
+  let usedMainMessage = false
+
+  return params.map((param) => {
+    const name = `${param.parameter_name ?? ''} ${param.label ?? ''}`.toLowerCase()
+    const component = (param.component ?? '').toLowerCase()
+    const typeStr =
+      typeof param.type === 'string' ? param.type.toLowerCase() : (param.type?.type ?? '').toLowerCase()
+
+    // Skip negative prompt box so it stays at its default
+    if (/negative/.test(name)) {
+      return param.parameter_has_default ? param.parameter_default : ''
+    }
+    // Chatbot / history parameter
+    if (/history|chatbot/.test(name) || component === 'chatbot') {
+      return historyPairs
+    }
+    // System prompt parameter
+    if (/system/.test(name) && (typeStr === 'string' || component === 'textbox' || !param.component)) {
+      return payload.systemInstruction || (param.parameter_default ?? '')
+    }
+    // Temperature parameter
+    if (/temp/.test(name) && (typeStr === 'number' || component === 'slider' || component === 'number')) {
+      return temperature
+    }
+    // Primary user message / prompt textbox
+    if (
+      !usedMainMessage &&
+      (typeStr === 'string' || component === 'textbox' || component === 'multimodaltextbox' || /message|prompt|query|input|text/.test(name))
+    ) {
+      usedMainMessage = true
+      const textToSend =
+        isMediaMode || hasHistoryParam || hasSystemParam ? latestUserText : combinedPrompt
+      if (component === 'multimodaltextbox') {
+        return { text: textToSend, files: [] }
+      }
+      return textToSend
+    }
+    // Use Space's declared default value when available
+    if (param.parameter_has_default && param.parameter_default !== undefined) {
+      return param.parameter_default
+    }
+    if (typeStr === 'boolean') return false
+    if (typeStr === 'number') return 0
+    if (typeStr === 'array') return []
+    return null
+  })
+}
+
+async function fetchGradioInfo(
+  spaceUrl: string,
+  apiKey: string,
+  useProxy: boolean,
+  signal?: AbortSignal,
+): Promise<{ info: GradioInfoResponse; prefix: '/gradio_api' | '' }> {
+  const headers: Record<string, string> = {}
+  if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`
+
+  for (const prefix of ['/gradio_api', ''] as const) {
+    try {
+      const res = await smartFetch(
+        `${spaceUrl}${prefix}/info`,
+        { method: 'GET', headers, signal },
+        useProxy,
+      )
+      if (res.ok) {
+        const info = (await res.json()) as GradioInfoResponse
+        if (info?.named_endpoints && Object.keys(info.named_endpoints).length > 0) {
+          return { info, prefix }
+        }
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err
+    }
+  }
+
+  return { info: {}, prefix: '/gradio_api' }
+}
+
+async function callGradioSpace(args: {
+  baseUrl: string
+  apiKey: string
+  endpoint: string
+  payload: PreparedContextPayload
+  temperature: number
+  useProxy: boolean
+  signal: AbortSignal
+  callbacks: StreamCallbacks
+}): Promise<{ content: string; reasoning: string; media?: GeneratedMedia[] }> {
+  const { baseUrl, apiKey, endpoint, payload, temperature, useProxy, signal, callbacks } = args
+
+  const spaceUrl = normalizeGradioSpaceUrl(baseUrl)
+  if (!spaceUrl) {
+    throw new ProviderApiError('Missing Hugging Face Space ID or URL.')
+  }
+
+  const category = detectGradioSpaceCategory(baseUrl, endpoint)
+  const isMediaMode = category !== 'chat'
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  }
+  if (apiKey) {
+    headers['Authorization'] = `Bearer ${apiKey}`
+  }
+
+  // Timeout wrapper for /info + initial queue POST so sleeping/dead Spaces fail fast for auto-switch
+  const connectController = new AbortController()
+  const onParentAbort = () => connectController.abort()
+  signal.addEventListener('abort', onParentAbort, { once: true })
+  const connectTimeout = window.setTimeout(() => connectController.abort(), 20000)
+
+  let info: GradioInfoResponse = {}
+  let prefix: '/gradio_api' | '' = '/gradio_api'
+  let chosenEndpoint = endpoint.trim()
+    ? endpoint.trim().startsWith('/')
+      ? endpoint.trim()
+      : `/${endpoint.trim()}`
+    : '/respond'
+  let initRes: Response
+
+  try {
+    const infoResult = await fetchGradioInfo(spaceUrl, apiKey, useProxy, connectController.signal)
+    info = infoResult.info
+    prefix = infoResult.prefix
+
+    const endpoints = info.named_endpoints ?? {}
+    if (!endpoints[chosenEndpoint] && Object.keys(endpoints).length > 0) {
+      const preferred = [
+        '/respond',
+        '/chat',
+        '/stream_chat',
+        '/infer',
+        '/generate',
+        '/generate_video',
+        '/text_to_video',
+        '/t2v_generation',
+        '/generate_speech',
+        '/generate_first',
+        '/generate_tts_audio',
+        '/basic_tts',
+        '/predict',
+      ].find((e) => endpoints[e])
+      chosenEndpoint = preferred ?? Object.keys(endpoints)[0]
+    }
+
+    const paramDefs = endpoints[chosenEndpoint]?.parameters
+    const dataArray =
+      paramDefs && paramDefs.length > 0
+        ? buildGradioArgs(paramDefs, payload, temperature, isMediaMode)
+        : [
+            isMediaMode
+              ? ([...payload.messages].reverse().find((m) => m.role === 'user')?.content ?? '')
+              : buildGradioCombinedPrompt(payload),
+          ]
+
+    const fnName = chosenEndpoint.replace(/^\/+/, '')
+
+    initRes = await smartFetch(
+      `${spaceUrl}${prefix}/call/${encodeURIComponent(fnName)}`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ data: dataArray }),
+        signal: connectController.signal,
+      },
+      useProxy,
+    )
+
+    if (initRes.status === 404 && prefix === '/gradio_api') {
+      initRes = await smartFetch(
+        `${spaceUrl}/call/${encodeURIComponent(fnName)}`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ data: dataArray }),
+          signal: connectController.signal,
+        },
+        useProxy,
+      )
+    }
+  } catch (err) {
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ProviderApiError(
+        `Gradio Space "${spaceUrl}" timed out (sleeping or overloaded).`,
+        504,
+      )
+    }
+    throw err
+  } finally {
+    window.clearTimeout(connectTimeout)
+    signal.removeEventListener('abort', onParentAbort)
+  }
+
+  if (!initRes.ok) {
+    const errMsg = await parseErrorMessage(initRes)
+    throw new ProviderApiError(
+      `Gradio Space "${spaceUrl}" returned an error on ${chosenEndpoint}: ${errMsg}.`,
+      initRes.status,
+    )
+  }
+
+  const initJson = (await initRes.json()) as { event_id?: string }
+  const eventId = initJson.event_id
+  if (!eventId) {
+    throw new ProviderApiError('Gradio Space did not return an event_id.')
+  }
+
+  // Step 2: Stream result via SSE
+  const streamBase = initRes.url.replace(/\/+$/, '')
+  const streamRes = await smartFetch(
+    `${streamBase}/${encodeURIComponent(eventId)}`,
+    {
+      method: 'GET',
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      signal,
+    },
+    useProxy,
+  )
+
+  if (!streamRes.ok) {
+    throw new ProviderApiError(await parseErrorMessage(streamRes), streamRes.status)
+  }
+  if (!streamRes.body) {
+    throw new ProviderApiError('Gradio Space returned an empty SSE stream.')
+  }
+
+  const reader = streamRes.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let currentEvent = ''
+  let latestRaw = ''
+  let latestMedia: GeneratedMedia[] = []
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split(/\r?\n/)
+    buffer = lines.pop() ?? ''
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim()
+      if (!line) {
+        currentEvent = ''
+        continue
+      }
+      if (line.startsWith('event:')) {
+        currentEvent = line.slice(6).trim()
+        continue
+      }
+      if (!line.startsWith('data:')) continue
+      const dataStr = line.slice(5).trim()
+      if (!dataStr || dataStr === 'null') continue
+
+      if (currentEvent === 'error') {
+        throw new ProviderApiError(`Gradio Space error: ${dataStr.slice(0, 260)}`)
+      }
+
+      if (currentEvent === 'generating' || currentEvent === 'complete' || !currentEvent) {
+        try {
+          const parsed = JSON.parse(dataStr) as unknown
+          const { text, media } = extractGradioOutput(parsed, spaceUrl)
+          if (media.length > 0) latestMedia = media
+          if (text) latestRaw = text
+          if (text || media.length > 0) {
+            const split = splitThinkTags(latestRaw)
+            callbacks.onChunk(
+              split.content,
+              split.reasoning,
+              undefined,
+              latestMedia.length > 0 ? latestMedia : undefined,
+            )
+          }
+        } catch {
+          // ignore non-JSON heartbeat/progress frames
+        }
+      }
+    }
+  }
+
+  const finalPair = splitThinkTags(latestRaw)
+  if (!finalPair.content.trim() && latestMedia.length === 0) {
+    throw new ProviderApiError(`Gradio Space "${spaceUrl}" returned no output.`)
+  }
+  const mediaOut = latestMedia.length > 0 ? latestMedia : undefined
+  callbacks.onDone?.(finalPair.content, finalPair.reasoning, undefined, mediaOut)
+  return { content: finalPair.content, reasoning: finalPair.reasoning, media: mediaOut }
+}
+
+/**
+ * Fetches live available model IDs from a provider's `/models` endpoint
+ * (or Gradio endpoint names for Hugging Face Spaces).
  */
 export async function fetchProviderModels(
   profile: ApiKeyProfile,
@@ -724,6 +1397,20 @@ export async function fetchProviderModels(
 
   if (!baseUrl) {
     throw new Error('Base URL is required to fetch models.')
+  }
+
+  if (preset.format === 'gradio') {
+    const spaceUrl = normalizeGradioSpaceUrl(baseUrl)
+    const { info } = await fetchGradioInfo(spaceUrl, apiKey, useProxy)
+    const endpoints = Object.keys(info.named_endpoints ?? {}).filter(
+      (name) => !/check_login|noop|delete_chat|load_chat|report_error/i.test(name),
+    )
+    if (endpoints.length === 0) {
+      throw new Error(
+        `No callable endpoints found at ${spaceUrl}. The Space may be sleeping (open it in a browser to wake it up) or blocking API discovery.`,
+      )
+    }
+    return endpoints.sort()
   }
 
   if (preset.format === 'gemini') {
@@ -805,6 +1492,14 @@ export async function testApiKeyConnection(
     const message = err instanceof Error ? err.message : String(err)
     if (/401|403|invalid|unauthorized|api[_\s-]?key/i.test(message)) {
       return { ok: false, message }
+    }
+  }
+
+  // Never burn a daily free image generation quota just to test connectivity
+  if (isOpenAIImageModel(profile.providerId, profile.defaultModel)) {
+    return {
+      ok: true,
+      message: `Saved! Skipped live image ping to preserve your free daily quota on "${profile.defaultModel}".`,
     }
   }
 

@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   setDoc,
   type Unsubscribe,
@@ -72,6 +73,13 @@ function sanitizeConversationForCloud(conv: Conversation): Record<string, unknow
               },
         )
       }
+      if (m.media && m.media.length > 0) {
+        cleaned.media = m.media.map((item) =>
+          item.url.startsWith('data:') && item.url.length > 2000
+            ? { ...item, url: '' } // Skip raw base64 generated image in Firestore doc
+            : item,
+        )
+      }
       // Remove undefined fields so Firestore accepts the object cleanly
       return Object.fromEntries(
         Object.entries(cleaned).filter(([, v]) => v !== undefined),
@@ -121,9 +129,15 @@ export async function deleteConversationFromCloud(
   await deleteDoc(ref)
 }
 
+export interface CloudConversationsUpdate {
+  conversations: Conversation[]
+  removedIds: string[]
+  fromCache: boolean
+}
+
 export function subscribeToCloudConversations(
   userId: string,
-  onUpdate: (conversations: Conversation[]) => void,
+  onUpdate: (update: CloudConversationsUpdate) => void,
   onError?: (err: Error) => void,
 ): Unsubscribe {
   const db = getFirebaseDb()
@@ -132,8 +146,15 @@ export function subscribeToCloudConversations(
   const colRef = collection(db, 'users', userId, 'conversations')
   return onSnapshot(
     colRef,
+    { includeMetadataChanges: false },
     (snapshot) => {
       const items: Conversation[] = []
+      const removedIds: string[] = []
+      snapshot.docChanges().forEach((change) => {
+        if (change.type === 'removed') {
+          removedIds.push(change.doc.id)
+        }
+      })
       snapshot.forEach((docSnap) => {
         const data = docSnap.data() as Conversation
         if (data && data.id && Array.isArray(data.messages)) {
@@ -147,12 +168,38 @@ export function subscribeToCloudConversations(
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
         return b.updatedAt - a.updatedAt
       })
-      onUpdate(items)
+      onUpdate({
+        conversations: items,
+        removedIds,
+        fromCache: snapshot.metadata.fromCache,
+      })
     },
     (error) => {
       onError?.(error)
     },
   )
+}
+
+export async function fetchAllCloudConversations(userId: string): Promise<Conversation[]> {
+  const db = getFirebaseDb()
+  if (!db) return []
+  const colRef = collection(db, 'users', userId, 'conversations')
+  const snapshot = await getDocs(colRef)
+  const items: Conversation[] = []
+  snapshot.forEach((docSnap) => {
+    const data = docSnap.data() as Conversation
+    if (data && data.id && Array.isArray(data.messages)) {
+      items.push({
+        ...data,
+        messages: data.messages.map((m) => ({ ...m, isStreaming: false })),
+      })
+    }
+  })
+  items.sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+    return b.updatedAt - a.updatedAt
+  })
+  return items
 }
 
 export async function pushSettingsToCloud(

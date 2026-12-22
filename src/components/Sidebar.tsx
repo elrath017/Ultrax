@@ -132,13 +132,15 @@ export function Sidebar({
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-[272px] flex-col border-r border-[var(--ux-border)] bg-[var(--ux-sidebar)] transition-transform duration-200 lg:static lg:z-auto lg:transition-all ${
+        aria-hidden={!isOpen}
+        className={`fixed inset-y-0 left-0 z-40 flex w-[min(86vw,290px)] shrink-0 flex-col border-r border-[var(--ux-border)] bg-[var(--ux-sidebar)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] transition-transform duration-200 lg:static lg:z-auto lg:translate-x-0 lg:overflow-hidden lg:pt-0 lg:pb-0 lg:transition-[width,opacity] lg:duration-200 ${
           isOpen
             ? 'translate-x-0 lg:w-[272px] lg:opacity-100'
-            : '-translate-x-full lg:w-0 lg:overflow-hidden lg:border-r-0 lg:opacity-0'
+            : '-translate-x-full pointer-events-none lg:w-0 lg:border-r-0 lg:opacity-0'
         }`}
       >
-        {/* Header */}
+        <div className="flex h-full w-full flex-col lg:w-[272px] lg:shrink-0">
+          {/* Header */}
         <div className="flex items-center justify-between px-4 pt-4 pb-3">
           <UltraxLogo size="md" />
           <button
@@ -180,7 +182,7 @@ export function Sidebar({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search chats…"
-              className="w-full rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)]/70 py-1.5 pl-8 pr-7 text-xs text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500/60 focus:outline-none"
+              className="w-full rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)]/70 py-2 lg:py-1.5 pl-8 pr-7 text-base sm:text-xs text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500/60 focus:outline-none"
             />
             {search && (
               <button
@@ -264,18 +266,26 @@ export function Sidebar({
                               )}
                             </button>
 
-                            {/* Hover actions */}
-                            <div className="hidden items-center gap-0.5 pr-1.5 group-hover:flex shrink-0">
+                            {/* Actions: visible on active row on touch/mobile, hover on desktop */}
+                            <div
+                              className={`${
+                                isActive ? 'flex' : 'hidden'
+                              } items-center gap-0.5 pr-1.5 lg:hidden lg:group-hover:flex shrink-0`}
+                            >
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation()
                                   onTogglePin(conv.id)
                                 }}
-                                className="rounded-md p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-indigo-400 cursor-pointer"
+                                className={`rounded-md p-1.5 lg:p-1 transition cursor-pointer ${
+                                  conv.pinned
+                                    ? 'text-indigo-400'
+                                    : 'text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-indigo-400'
+                                }`}
                                 title={conv.pinned ? 'Unpin' : 'Pin'}
                               >
-                                <Pin className="h-3 w-3" />
+                                <Pin className={`h-3.5 w-3.5 lg:h-3 lg:w-3 ${conv.pinned ? 'fill-current' : ''}`} />
                               </button>
                               <button
                                 type="button"
@@ -284,10 +294,10 @@ export function Sidebar({
                                   setEditingId(conv.id)
                                   setEditingTitle(conv.title)
                                 }}
-                                className="rounded-md p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-[var(--ux-text)] cursor-pointer"
+                                className="rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-[var(--ux-text)] cursor-pointer"
                                 title="Rename"
                               >
-                                <Pencil className="h-3 w-3" />
+                                <Pencil className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
                               </button>
                               <button
                                 type="button"
@@ -295,10 +305,10 @@ export function Sidebar({
                                   e.stopPropagation()
                                   onExportChat(conv.id)
                                 }}
-                                className="rounded-md p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-[var(--ux-text)] cursor-pointer"
+                                className="hidden sm:inline-flex rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-[var(--ux-text)] cursor-pointer"
                                 title="Export Markdown"
                               >
-                                <Download className="h-3 w-3" />
+                                <Download className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
                               </button>
                               <button
                                 type="button"
@@ -306,10 +316,10 @@ export function Sidebar({
                                   e.stopPropagation()
                                   onDeleteChat(conv.id)
                                 }}
-                                className="rounded-md p-1 text-[var(--ux-text-muted)] hover:bg-rose-500/15 hover:text-rose-400 cursor-pointer"
+                                className="rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-rose-500/15 hover:text-rose-400 cursor-pointer"
                                 title="Delete"
                               >
-                                <Trash2 className="h-3 w-3" />
+                                <Trash2 className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
                               </button>
                             </div>
                           </>
@@ -381,6 +391,7 @@ export function Sidebar({
               {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
           </div>
+        </div>
         </div>
       </aside>
     </>

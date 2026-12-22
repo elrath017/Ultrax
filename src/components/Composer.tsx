@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowLeftRight,
   ArrowUp,
   FileText,
@@ -9,7 +10,7 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
-import { supportsNativeWebSearch } from '../lib/aiClient'
+import { isOpenAIImageModel, supportsNativeWebSearch } from '../lib/aiClient'
 import { formatFileSize, generateId } from '../lib/id'
 import { hasExternalSearchKey } from '../lib/webSearch'
 import type { ApiKeyProfile, Attachment, HandoffMode, WebSearchConfig } from '../types/chat'
@@ -50,9 +51,13 @@ export function Composer({
   onOpenKeyVault,
   onInspectContext,
 }: ComposerProps) {
+  const resolvedActiveModel = activeModel || activeKey?.defaultModel || ''
+  const isImageMode = activeKey
+    ? isOpenAIImageModel(activeKey.providerId, resolvedActiveModel)
+    : false
   const nativeSearchSupported = supportsNativeWebSearch(
     activeKey,
-    activeModel || activeKey?.defaultModel || '',
+    resolvedActiveModel,
   )
   const externalSearchReady =
     searchConfig.provider !== 'native' && hasExternalSearchKey(searchConfig)
@@ -141,7 +146,17 @@ export function Composer({
   const canSend = Boolean(activeKey && (text.trim() || attachments.length > 0))
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-3 sm:px-6 pb-4 pt-2">
+    <div className="mx-auto w-full max-w-3xl px-2.5 sm:px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 sm:pt-2 space-y-2">
+      {activeKey?.providerId === 'gradio' && (
+        <div className="flex items-start gap-2 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-snug text-amber-200">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+          <span>
+            <strong className="text-amber-300">Third-party public Space:</strong> messages &amp;
+            handoff history are sent to <strong>{activeKey.label}</strong>&apos;s owner server and
+            may be logged. Do not share personal or sensitive data.
+          </span>
+        </div>
+      )}
       <div className="rounded-3xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] shadow-xl shadow-black/15 transition focus-within:border-indigo-500/50 focus-within:ring-2 focus-within:ring-indigo-500/15">
         {/* Pending attachments strip */}
         {attachments.length > 0 && (
@@ -191,10 +206,12 @@ export function Composer({
           onKeyDown={handleKeyDown}
           placeholder={
             activeKey
-              ? `Message ${activeKey.label} (${activeModel || activeKey.defaultModel})…`
-              : 'Add a free API key first to start chatting with Ultrax…'
+              ? isImageMode
+                ? `Describe the image to generate with ${activeKey.label}…`
+                : `Message ${activeKey.label}…`
+              : 'Add a free API key to start…'
           }
-          className="w-full resize-none bg-transparent px-5 pt-4 pb-2 text-[0.95rem] leading-relaxed text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:outline-none max-h-[210px]"
+          className="w-full resize-none bg-transparent px-4 sm:px-5 pt-3.5 sm:pt-4 pb-2.5 text-base sm:text-[0.95rem] leading-relaxed text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:outline-none min-h-[52px] max-h-[180px] sm:max-h-[210px]"
         />
 
         {/* Toolbar */}
@@ -300,7 +317,7 @@ export function Composer({
         </div>
       </div>
 
-      <p className="mt-2 text-center text-[11px] text-[var(--ux-text-muted)]">
+      <p className="mt-1.5 sm:mt-2 hidden sm:block text-center text-[11px] text-[var(--ux-text-muted)]">
         API keys stay locally in your browser · Switching keys seamlessly carries over the full conversation context
       </p>
     </div>

@@ -8,6 +8,7 @@ import {
   KeyRound,
   Loader2,
   Pencil,
+  Pin,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -15,6 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { GRADIO_SPACES, type GradioSpaceCategory } from '../config/gradioSpaces'
 import { getProviderPreset, PROVIDER_ORDER } from '../config/providers'
 import { fetchProviderModels, testApiKeyConnection } from '../lib/aiClient'
 import { generateId, maskApiKey } from '../lib/id'
@@ -33,6 +35,7 @@ interface KeyVaultModalProps {
   onSaveKey: (profile: ApiKeyProfile) => void
   onDeleteKey: (id: string) => void
   onToggleKey: (id: string) => void
+  onTogglePinKey: (id: string) => void
   onSetActiveKey: (id: string) => void
 }
 
@@ -71,11 +74,15 @@ export function KeyVaultModal({
   onSaveKey,
   onDeleteKey,
   onToggleKey,
+  onTogglePinKey,
   onSetActiveKey,
 }: KeyVaultModalProps) {
   const [view, setView] = useState<'list' | 'form'>('list')
   const [form, setForm] = useState<FormState>(() => makeEmptyForm('gemini'))
   const [showKeyText, setShowKeyText] = useState(false)
+  const [gradioRiskAccepted, setGradioRiskAccepted] = useState(false)
+  const [spaceHwFilter, setSpaceHwFilter] = useState<'ALL' | 'GPU' | 'CPU'>('ALL')
+  const [spaceCategoryFilter, setSpaceCategoryFilter] = useState<'all' | GradioSpaceCategory>('all')
   const [formError, setFormError] = useState('')
   const [testingId, setTestingId] = useState<string | null>(null)
   const [testMessages, setTestMessages] = useState<Record<string, { ok: boolean; text: string }>>({})
@@ -115,6 +122,7 @@ export function KeyVaultModal({
     }))
     setFetchedModels([])
     setFormError('')
+    setGradioRiskAccepted(false)
   }
 
   const handleEdit = (profile: ApiKeyProfile) => {
@@ -130,6 +138,7 @@ export function KeyVaultModal({
     setFetchedModels(profile.customModels)
     setFormError('')
     setShowKeyText(false)
+    setGradioRiskAccepted(profile.providerId === 'gradio')
     setView('form')
   }
 
@@ -187,7 +196,15 @@ export function KeyVaultModal({
       return
     }
     if (!trimmedModel) {
-      setFormError('Select or enter a default model ID.')
+      setFormError(
+        form.providerId === 'gradio'
+          ? 'Enter a Gradio API endpoint (e.g., /respond or /chat).'
+          : 'Select or enter a default model ID.',
+      )
+      return
+    }
+    if (form.providerId === 'gradio' && !gradioRiskAccepted) {
+      setFormError('Please read and acknowledge the third-party privacy warning before saving.')
       return
     }
 
@@ -201,6 +218,7 @@ export function KeyVaultModal({
       defaultModel: trimmedModel,
       customModels: fetchedModels.length > 0 ? fetchedModels.slice(0, 60) : (existing?.customModels ?? []),
       enabled: existing?.enabled ?? true,
+      pinned: existing?.pinned ?? false,
       useProxy: form.useProxy,
       createdAt: existing?.createdAt ?? Date.now(),
       lastUsedAt: existing?.lastUsedAt,
@@ -235,7 +253,7 @@ export function KeyVaultModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-6 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] shadow-2xl ultrax-animate-in">
+      <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] shadow-2xl ultrax-animate-in">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[var(--ux-border)] px-5 py-4">
           <div className="flex items-center gap-3">
@@ -315,7 +333,9 @@ export function KeyVaultModal({
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  {keyProfiles.map((profile) => {
+                  {[...keyProfiles]
+                    .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+                    .map((profile) => {
                     const preset = getProviderPreset(profile.providerId)
                     const isActive = profile.id === activeKeyId
                     const testResult = testMessages[profile.id]
@@ -326,7 +346,9 @@ export function KeyVaultModal({
                         className={`rounded-2xl border p-4 transition ${
                           isActive
                             ? 'border-indigo-500/50 bg-indigo-500/[0.06]'
-                            : 'border-[var(--ux-border)] bg-[var(--ux-bg)]/50'
+                            : profile.pinned
+                              ? 'border-indigo-500/30 bg-[var(--ux-bg)]/60'
+                              : 'border-[var(--ux-border)] bg-[var(--ux-bg)]/50'
                         } ${!profile.enabled ? 'opacity-60' : ''}`}
                       >
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -334,6 +356,9 @@ export function KeyVaultModal({
                             <ProviderBadge providerId={profile.providerId} size="md" />
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-2">
+                                {profile.pinned && (
+                                  <Pin className="h-3 w-3 text-indigo-400 fill-indigo-400 shrink-0" />
+                                )}
                                 <span className="truncate text-sm font-semibold text-[var(--ux-text)]">
                                   {profile.label}
                                 </span>
@@ -352,10 +377,10 @@ export function KeyVaultModal({
                                   </span>
                                 )}
                               </div>
-                              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono text-[var(--ux-text-muted)]">
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-0.5 text-[11px] font-mono text-[var(--ux-text-muted)]">
                                 <span>{maskApiKey(profile.apiKey)}</span>
-                                <span>·</span>
-                                <span className="truncate">{profile.defaultModel}</span>
+                                <span className="hidden sm:inline">·</span>
+                                <span className="truncate max-w-full">{profile.defaultModel}</span>
                               </div>
                             </div>
                           </div>
@@ -390,6 +415,18 @@ export function KeyVaultModal({
                               title={profile.enabled ? 'Disable key' : 'Enable key'}
                             >
                               {profile.enabled ? 'On' : 'Off'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onTogglePinKey(profile.id)}
+                              className={`rounded-lg p-1.5 transition cursor-pointer ${
+                                profile.pinned
+                                  ? 'bg-indigo-500/15 text-indigo-400 hover:bg-indigo-500/25'
+                                  : 'text-[var(--ux-text-muted)] hover:bg-[var(--ux-surface-hover)] hover:text-indigo-400'
+                              }`}
+                              title={profile.pinned ? 'Unpin key' : 'Pin key to top'}
+                            >
+                              <Pin className={`h-3.5 w-3.5 ${profile.pinned ? 'fill-current' : ''}`} />
                             </button>
                             <button
                               type="button"
@@ -468,11 +505,23 @@ export function KeyVaultModal({
                         <ProviderBadge providerId={providerId} size="sm" />
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-[11px] font-semibold">
-                            {preset.id === 'custom' ? 'Custom API' : preset.id === 'anthropic' ? 'Anthropic Claude' : preset.name}
+                            {preset.id === 'custom' ? (
+                              'Custom API'
+                            ) : preset.id === 'gradio' ? (
+                              'HF Gradio Space'
+                            ) : preset.id === 'anthropic' ? (
+                              <>
+                                <span className="hidden sm:inline">Anthropic </span>Claude
+                              </>
+                            ) : (
+                              preset.name
+                            )}
                           </div>
-                          {preset.hasFreeTier && providerId !== 'custom' && (
+                          {preset.id === 'gradio' ? (
+                            <div className="text-[9px] text-amber-400">3rd-party · Free</div>
+                          ) : preset.hasFreeTier && providerId !== 'custom' ? (
                             <div className="text-[9px] text-emerald-400">Free tier</div>
-                          )}
+                          ) : null}
                         </div>
                       </button>
                     )
@@ -519,11 +568,147 @@ export function KeyVaultModal({
                 </div>
               </div>
 
-              {/* Model selection */}
+              {/* Third-party privacy & security warning for Gradio Spaces */}
+              {form.providerId === 'gradio' && (
+                <div className="rounded-2xl border border-amber-500/45 bg-amber-500/10 p-3.5 space-y-2.5 text-xs text-amber-100">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 text-amber-400 shrink-0" />
+                    <div className="space-y-1">
+                      <div className="font-semibold text-amber-300">
+                        Privacy &amp; Reliability Warning — Third-Party Public Space
+                      </div>
+                      <ul className="list-disc pl-4 space-y-1 text-[11px] leading-relaxed text-amber-100/90">
+                        <li>
+                          Public Spaces are hosted by <strong>independent third-party users</strong>,
+                          not Hugging Face or Ultrax. Your prompts — <strong>and any transferred
+                          chat history</strong> — are sent directly to that server and may be logged
+                          or viewed by its owner.
+                        </li>
+                        <li>
+                          <strong>Never</strong> send passwords, private/personal data, financial
+                          details, confidential code, or API keys. Avoid switching into a Space
+                          from a sensitive chat.
+                        </li>
+                        <li>
+                          Spaces can sleep (1–2 min cold start), hit free ZeroGPU queues/quotas, or
+                          change/break endpoints anytime. Use only for legal purposes.
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                  <label className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-black/20 p-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={gradioRiskAccepted}
+                      onChange={(e) => setGradioRiskAccepted(e.target.checked)}
+                      className="mt-0.5 accent-amber-500"
+                    />
+                    <span className="text-[11px] font-medium text-amber-200">
+                      I understand this Space is hosted by an untrusted third party and I will not
+                      send private or sensitive data to it.
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {/* Quick Space presets for Gradio */}
+              {form.providerId === 'gradio' && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-[var(--ux-text-secondary)]">
+                      Public Gradio Spaces ({GRADIO_SPACES.length})
+                    </label>
+                    <div className="inline-flex rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)] p-0.5 text-[10px]">
+                      {(['ALL', 'GPU', 'CPU'] as const).map((hw) => (
+                        <button
+                          key={hw}
+                          type="button"
+                          onClick={() => setSpaceHwFilter(hw)}
+                          className={`rounded-md px-2 py-0.5 font-semibold transition cursor-pointer ${
+                            spaceHwFilter === hw
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'text-[var(--ux-text-muted)] hover:text-[var(--ux-text)]'
+                          }`}
+                        >
+                          {hw === 'ALL' ? 'All' : hw === 'GPU' ? 'ZeroGPU' : 'CPU'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {/* Category filter */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'chat', label: 'Chat' },
+                        { id: 'image', label: 'Image' },
+                        { id: 'video', label: 'Video' },
+                        { id: 'tts', label: 'TTS / Audio' },
+                      ] as const
+                    ).map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setSpaceCategoryFilter(cat.id)}
+                        className={`rounded-lg border px-2.5 py-1 text-[10px] font-semibold transition cursor-pointer ${
+                          spaceCategoryFilter === cat.id
+                            ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
+                            : 'border-[var(--ux-border)] bg-[var(--ux-bg)] text-[var(--ux-text-muted)] hover:text-[var(--ux-text)]'
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid max-h-48 grid-cols-1 sm:grid-cols-2 gap-1.5 overflow-y-auto pr-1">
+                    {GRADIO_SPACES.filter(
+                      (item) =>
+                        (spaceCategoryFilter === 'all' || item.category === spaceCategoryFilter) &&
+                        (spaceHwFilter === 'ALL' || item.hw === spaceHwFilter),
+                    ).map((item) => (
+                      <button
+                        key={item.space}
+                        type="button"
+                        onClick={() =>
+                          setForm((p) => ({
+                            ...p,
+                            label: item.label,
+                            baseUrl: item.space,
+                            defaultModel: item.endpoint,
+                          }))
+                        }
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left transition cursor-pointer ${
+                          form.baseUrl === item.space
+                            ? 'border-amber-500 bg-amber-500/15 text-amber-200'
+                            : 'border-[var(--ux-border)] bg-[var(--ux-bg)]/60 text-[var(--ux-text-secondary)] hover:border-[var(--ux-border-strong)] hover:text-[var(--ux-text)]'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[11px] font-medium">{item.label}</div>
+                          <div className="truncate font-mono text-[9px] text-[var(--ux-text-muted)]">
+                            {item.category.toUpperCase()} · {item.endpoint}
+                          </div>
+                        </div>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[9px] font-semibold shrink-0 ${
+                            item.hw === 'GPU'
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-slate-500/20 text-slate-300'
+                          }`}
+                        >
+                          {item.hw}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Model / endpoint selection */}
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <label className="text-xs font-medium text-[var(--ux-text-secondary)]">
-                    Default Model ID
+                    {form.providerId === 'gradio' ? 'Gradio API Endpoint' : 'Default Model ID'}
                   </label>
                   <button
                     type="button"
@@ -536,7 +721,7 @@ export function KeyVaultModal({
                     ) : (
                       <RefreshCw className="h-3 w-3" />
                     )}
-                    Fetch live models
+                    {form.providerId === 'gradio' ? 'Discover endpoints' : 'Fetch live models'}
                   </button>
                 </div>
                 <input
@@ -583,16 +768,22 @@ export function KeyVaultModal({
                 )}
               </div>
 
-              {/* Base URL */}
+              {/* Base URL / Space ID */}
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-[var(--ux-text-secondary)]">
-                  API Base URL
+                  {form.providerId === 'gradio'
+                    ? 'Hugging Face Space ID or URL'
+                    : 'API Base URL'}
                 </label>
                 <input
                   type="text"
                   value={form.baseUrl}
                   onChange={(e) => setForm((p) => ({ ...p, baseUrl: e.target.value }))}
-                  placeholder="https://api.example.com/v1"
+                  placeholder={
+                    form.providerId === 'gradio'
+                      ? 'owner/space-name or https://owner-space-name.hf.space'
+                      : 'https://api.example.com/v1'
+                  }
                   className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] px-3.5 py-2 text-xs font-mono text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
                 />
               </div>

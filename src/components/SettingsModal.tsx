@@ -80,7 +80,7 @@ export function SettingsModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-6 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] shadow-2xl ultrax-animate-in">
+      <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] shadow-2xl ultrax-animate-in">
         <div className="flex items-center justify-between border-b border-[var(--ux-border)] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
@@ -337,18 +337,18 @@ export function SettingsModal({
 
               {/* Tavily key */}
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs">
                   <span className="font-medium text-[var(--ux-text)]">
                     Tavily API Key{' '}
                     <span className="font-normal text-[var(--ux-text-muted)]">
-                      (1,000 free/mo · works in browser)
+                      (1,000 free/mo)
                     </span>
                   </span>
                   <a
                     href="https://app.tavily.com"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:text-indigo-300"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:text-indigo-300 whitespace-nowrap shrink-0"
                   >
                     Get free key
                     <ExternalLink className="h-2.5 w-2.5" />
@@ -410,18 +410,18 @@ export function SettingsModal({
 
               {/* Exa key */}
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs">
                   <span className="font-medium text-[var(--ux-text)]">
                     Exa API Key{' '}
                     <span className="font-normal text-[var(--ux-text-muted)]">
-                      ($10 free/mo · semantic search)
+                      ($10 free/mo)
                     </span>
                   </span>
                   <a
                     href="https://dashboard.exa.ai"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:text-indigo-300"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:text-indigo-300 whitespace-nowrap shrink-0"
                   >
                     Get free key
                     <ExternalLink className="h-2.5 w-2.5" />
@@ -492,15 +492,15 @@ export function SettingsModal({
                 </div>
 
                 <div className="pt-1">
-                  <div className="mb-1 flex items-center justify-between text-[11px]">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px]">
                     <span className="text-[var(--ux-text-secondary)]">
-                      Exa Proxy URL <span className="text-[var(--ux-text-muted)]">(Cloudflare Worker for CORS)</span>
+                      Exa Proxy URL <span className="text-[var(--ux-text-muted)]">(CORS worker)</span>
                     </span>
                     <a
                       href="https://dash.cloudflare.com"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-medium text-indigo-400 hover:text-indigo-300"
+                      className="inline-flex items-center gap-1 font-medium text-indigo-400 hover:text-indigo-300 whitespace-nowrap shrink-0"
                     >
                       Cloudflare Workers
                       <ExternalLink className="h-2.5 w-2.5" />
