@@ -89,14 +89,20 @@ export type MessageRole = 'user' | 'assistant' | 'system'
 export interface WebSearchSource {
   title: string
   url: string
+  publishedDate?: string
 }
 
 export type WebSearchProvider = 'auto' | 'tavily' | 'exa' | 'native'
+export type WebSearchMode = 'quick' | 'news' | 'deep'
+export type WebSearchTimeRange = 'auto' | 'any' | 'day' | 'week' | 'month' | 'year'
 
 export interface WebSearchConfig {
   provider: WebSearchProvider
+  mode: WebSearchMode
+  timeRange: WebSearchTimeRange
   tavilyApiKey: string
   exaApiKey: string
+  exaProxyUrl?: string
   maxResults: number
 }
 

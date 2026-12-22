@@ -450,7 +450,7 @@ export function KeyVaultModal({
                     <ExternalLink className="h-3 w-3" />
                   </a>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {PROVIDER_ORDER.map((providerId) => {
                     const preset = getProviderPreset(providerId)
                     const selected = form.providerId === providerId
@@ -459,16 +459,16 @@ export function KeyVaultModal({
                         key={providerId}
                         type="button"
                         onClick={() => handleProviderChange(providerId)}
-                        className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left transition cursor-pointer ${
+                        className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
                           selected
                             ? 'border-indigo-500 bg-indigo-500/15 text-[var(--ux-text)]'
                             : 'border-[var(--ux-border)] bg-[var(--ux-bg)]/50 text-[var(--ux-text-secondary)] hover:border-[var(--ux-border-strong)] hover:text-[var(--ux-text)]'
                         }`}
                       >
-                        <ProviderBadge providerId={providerId} size="xs" />
+                        <ProviderBadge providerId={providerId} size="sm" />
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-[11px] font-semibold">
-                            {preset.shortName}
+                            {preset.id === 'custom' ? 'Custom API' : preset.id === 'anthropic' ? 'Anthropic Claude' : preset.name}
                           </div>
                           {preset.hasFreeTier && providerId !== 'custom' && (
                             <div className="text-[9px] text-emerald-400">Free tier</div>

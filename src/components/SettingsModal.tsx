@@ -13,7 +13,14 @@ import {
 } from 'lucide-react'
 import { useRef, useState, type ChangeEvent } from 'react'
 import { performExaSearch, performTavilySearch } from '../lib/webSearch'
-import type { AppSettings, ExportBundle, WebSearchConfig, WebSearchProvider } from '../types/chat'
+import type {
+  AppSettings,
+  ExportBundle,
+  WebSearchConfig,
+  WebSearchMode,
+  WebSearchProvider,
+  WebSearchTimeRange,
+} from '../types/chat'
 
 interface SettingsModalProps {
   isOpen: boolean
@@ -283,6 +290,49 @@ export function SettingsModal({
                     <option value={8}>8 results (thorough)</option>
                   </select>
                 </div>
+
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--ux-text-secondary)]">
+                    Search mode
+                  </label>
+                  <select
+                    value={searchConfig.mode ?? 'quick'}
+                    onChange={(e) =>
+                      onChangeSearchConfig({
+                        ...searchConfig,
+                        mode: e.target.value as WebSearchMode,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="quick">Quick (1 credit · auto-detects news)</option>
+                    <option value="news">News (fresh journalism priority)</option>
+                    <option value="deep">Deep (advanced · longer excerpts)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--ux-text-secondary)]">
+                    Article freshness
+                  </label>
+                  <select
+                    value={searchConfig.timeRange ?? 'auto'}
+                    onChange={(e) =>
+                      onChangeSearchConfig({
+                        ...searchConfig,
+                        timeRange: e.target.value as WebSearchTimeRange,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="auto">Auto (today / week for news)</option>
+                    <option value="day">Past 24 hours</option>
+                    <option value="week">Past week</option>
+                    <option value="month">Past month</option>
+                    <option value="year">Past year</option>
+                    <option value="any">Any time</option>
+                  </select>
+                </div>
               </div>
 
               {/* Tavily key */}
@@ -409,6 +459,12 @@ export function SettingsModal({
                           searchConfig.exaApiKey,
                           1,
                           settings.preferLocalProxy,
+                          undefined,
+                          {
+                            mode: searchConfig.mode,
+                            timeRange: searchConfig.timeRange,
+                            proxyUrl: searchConfig.exaProxyUrl,
+                          },
                         )
                         setSearchTestMsg({
                           provider: 'exa',
@@ -434,6 +490,32 @@ export function SettingsModal({
                     )}
                   </button>
                 </div>
+
+                <div className="pt-1">
+                  <div className="mb-1 flex items-center justify-between text-[11px]">
+                    <span className="text-[var(--ux-text-secondary)]">
+                      Exa Proxy URL <span className="text-[var(--ux-text-muted)]">(Cloudflare Worker for CORS)</span>
+                    </span>
+                    <a
+                      href="https://dash.cloudflare.com"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-medium text-indigo-400 hover:text-indigo-300"
+                    >
+                      Cloudflare Workers
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </a>
+                  </div>
+                  <input
+                    type="url"
+                    value={searchConfig.exaProxyUrl ?? ''}
+                    onChange={(e) =>
+                      onChangeSearchConfig({ ...searchConfig, exaProxyUrl: e.target.value })
+                    }
+                    placeholder="https://ultrax-exa-proxy.<your-name>.workers.dev"
+                    className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-xs font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
               </div>
 
               {searchTestMsg && (
@@ -451,8 +533,9 @@ export function SettingsModal({
 
               <p className="text-[11px] leading-relaxed text-[var(--ux-text-muted)]">
                 Keys stay local and are encrypted inside your Cloud Vault (when unlocked) — never
-                stored in plaintext Firestore settings. Note: Exa may require localhost proxy due
-                to CORS; Tavily works directly on <code className="font-mono">ultrax.web.app</code>.
+                stored in plaintext Firestore settings. Paste your free Cloudflare Worker URL above
+                to use Exa on <code className="font-mono">ultrax.web.app</code>; Tavily works
+                directly in the browser.
               </p>
             </div>
           </div>

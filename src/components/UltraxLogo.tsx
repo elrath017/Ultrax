@@ -1,34 +1,56 @@
+import { useId } from 'react'
+
 interface UltraxLogoProps {
   size?: 'sm' | 'md' | 'lg'
   showText?: boolean
 }
 
 export function UltraxLogo({ size = 'md', showText = true }: UltraxLogoProps) {
-  const dims = size === 'sm' ? 'h-6 w-6' : size === 'lg' ? 'h-12 w-12' : 'h-8 w-8'
+  const uid = useId().replace(/:/g, '')
+  const dims = size === 'sm' ? 'h-6 w-6' : size === 'lg' ? 'h-13 w-13' : 'h-8 w-8'
   const textSize = size === 'sm' ? 'text-sm' : size === 'lg' ? 'text-3xl' : 'text-[17px]'
+
+  const gradId = `ux_ring_${uid}`
 
   return (
     <div className="inline-flex items-center gap-2.5 select-none">
       <div
-        className={`${dims} relative flex items-center justify-center rounded-xl ultrax-gradient-bg shadow-lg shadow-indigo-500/20 shrink-0`}
+        className={`${dims} flex items-center justify-center rounded-[26%] bg-[#0F111A] ring-1 ring-white/10 shadow-md shadow-indigo-500/15 shrink-0`}
       >
-        <svg
-          viewBox="0 0 32 32"
-          fill="none"
-          className="h-[62%] w-[62%] text-white"
-          aria-hidden="true"
-        >
+        <svg viewBox="0 0 36 36" fill="none" className="h-full w-full" aria-hidden="true">
+          <defs>
+            <linearGradient id={gradId} x1="6" y1="6" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#6366F1" />
+              <stop offset="50%" stopColor="#A78BFA" />
+              <stop offset="100%" stopColor="#22D3EE" />
+            </linearGradient>
+          </defs>
+
+          {/* Clean gradient split-ring */}
           <path
-            d="M8 7.5V17.5C8 21.9183 11.5817 25.5 16 25.5C20.4183 25.5 24 21.9183 24 17.5V7.5"
-            stroke="currentColor"
-            strokeWidth="3.2"
+            d="M8.5 18C8.5 12.75 12.75 8.5 18 8.5C21.35 8.5 24.3 10.23 26 12.85"
+            stroke={`url(#${gradId})`}
+            strokeWidth="2.9"
             strokeLinecap="round"
           />
-          <circle cx="16" cy="11.5" r="2.6" fill="currentColor" />
+          <path
+            d="M27.5 18C27.5 23.25 23.25 27.5 18 27.5C14.65 27.5 11.7 25.77 10 23.15"
+            stroke={`url(#${gradId})`}
+            strokeWidth="2.9"
+            strokeLinecap="round"
+          />
+
+          {/* Crisp centered white X with generous breathing room */}
+          <path
+            d="M14.7 14.7L21.3 21.3M21.3 14.7L14.7 21.3"
+            stroke="#FFFFFF"
+            strokeWidth="2.6"
+            strokeLinecap="round"
+          />
         </svg>
       </div>
       {showText && (
-        <span className={`${textSize} font-bold tracking-tight text-[var(--ux-text)]`}>
+        <span className={`${textSize} font-semibold tracking-[-0.03em] text-[var(--ux-text)]`}>
           Ultra<span className="ultrax-gradient-text">x</span>
         </span>
       )}

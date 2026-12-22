@@ -18,8 +18,11 @@ const STORAGE_KEYS = {
 
 export const DEFAULT_SEARCH_CONFIG: WebSearchConfig = {
   provider: 'auto',
+  mode: 'quick',
+  timeRange: 'auto',
   tavilyApiKey: '',
   exaApiKey: '',
+  exaProxyUrl: '',
   maxResults: 5,
 }
 

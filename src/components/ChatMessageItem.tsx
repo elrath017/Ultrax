@@ -315,18 +315,37 @@ export function ChatMessageItem({
                       } catch {
                         domain = source.url
                       }
+                      const shortDate = source.publishedDate
+                        ? (() => {
+                            const parsed = Date.parse(source.publishedDate)
+                            if (Number.isNaN(parsed)) return null
+                            return new Date(parsed).toLocaleDateString(undefined, {
+                              month: 'short',
+                              day: 'numeric',
+                            })
+                          })()
+                        : null
                       return (
                         <a
                           key={source.url}
                           href={source.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1 text-[11px] text-[var(--ux-text-secondary)] transition hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-[var(--ux-text)] max-w-[240px]"
-                          title={source.title}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1 text-[11px] text-[var(--ux-text-secondary)] transition hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-[var(--ux-text)] max-w-[270px]"
+                          title={
+                            source.publishedDate
+                              ? `${source.title} (${source.publishedDate.slice(0, 10)})`
+                              : source.title
+                          }
                         >
                           <span className="truncate font-medium">
                             {source.title && source.title !== source.url ? source.title : domain}
                           </span>
+                          {shortDate && (
+                            <span className="rounded bg-[var(--ux-bg)]/80 px-1 py-0.5 text-[9px] font-mono text-[var(--ux-text-muted)] shrink-0">
+                              {shortDate}
+                            </span>
+                          )}
                           <ExternalLink className="h-2.5 w-2.5 shrink-0 text-sky-400" />
                         </a>
                       )

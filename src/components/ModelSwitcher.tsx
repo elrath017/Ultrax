@@ -167,20 +167,24 @@ export function ModelSwitcher({
                           setExpandedKeyId(null)
                         }}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
-                        title={`Switch to ${keyProfile.label}`}
+                        title={`Switch to ${keyProfile.label} (${preset.name})`}
                       >
-                        <ProviderBadge providerId={keyProfile.providerId} size="xs" />
-                        <span className="truncate text-xs font-semibold text-[var(--ux-text)]">
-                          {keyProfile.label}
-                        </span>
-                        <span className="text-[10px] text-[var(--ux-text-muted)] shrink-0">
-                          {preset.shortName}
-                        </span>
-                        {isActiveKey && (
-                          <span className="rounded-full bg-indigo-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-indigo-400 shrink-0">
-                            Active
-                          </span>
-                        )}
+                        <ProviderBadge providerId={keyProfile.providerId} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-semibold text-[var(--ux-text)]">
+                              {keyProfile.label}
+                            </span>
+                            {isActiveKey && (
+                              <span className="rounded-full bg-indigo-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-indigo-400 shrink-0">
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate text-[10px] text-[var(--ux-text-muted)]">
+                            {preset.name}
+                          </div>
+                        </div>
                       </button>
 
                       <div className="flex items-center gap-1.5 shrink-0">

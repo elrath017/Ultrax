@@ -94,8 +94,11 @@ function getVaultFingerprint(profiles: ApiKeyProfile[], searchConfig?: WebSearch
     searchConfig: searchConfig
       ? {
           provider: searchConfig.provider,
+          mode: searchConfig.mode ?? 'quick',
+          timeRange: searchConfig.timeRange ?? 'auto',
           tavilyApiKey: searchConfig.tavilyApiKey,
           exaApiKey: searchConfig.exaApiKey,
+          exaProxyUrl: searchConfig.exaProxyUrl ?? '',
           maxResults: searchConfig.maxResults,
         }
       : undefined,
@@ -658,8 +661,13 @@ export function App() {
               .join('\n\n'),
           }
           externalSources = searchResult.sources
+          const metaParts = [
+            searchResult.provider === 'tavily' ? 'Tavily' : 'Exa',
+            searchResult.topic === 'news' ? 'news' : null,
+            searchResult.timeRange ? `past ${searchResult.timeRange}` : null,
+          ].filter(Boolean)
           externalQueries = [
-            `${searchResult.provider === 'tavily' ? 'Tavily' : 'Exa'}: ${searchResult.query.slice(0, 80)}`,
+            `${metaParts.join(' · ')}: ${searchResult.effectiveQuery.slice(0, 80)}`,
           ]
           updateConversation(convSnapshot.id, (c) => ({
             ...c,

@@ -1,13 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="uxg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+    <linearGradient id="uxg" x1="10" y1="10" x2="54" y2="54" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#6366F1"/>
-      <stop offset="50%" stop-color="#8B5CF6"/>
-      <stop offset="100%" stop-color="#06B6D4"/>
+      <stop offset="50%" stop-color="#A78BFA"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16" fill="#0D0E12"/>
-  <rect x="2" y="2" width="60" height="60" rx="14" stroke="url(#uxg)" stroke-width="2.5" opacity="0.65"/>
-  <path d="M18 18V33C18 40.732 24.268 47 32 47C39.732 47 46 40.732 46 33V18" stroke="url(#uxg)" stroke-width="6" stroke-linecap="round"/>
-  <circle cx="32" cy="24" r="4.5" fill="url(#uxg)"/>
+  <rect width="64" height="64" rx="17" fill="#0F111A"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="16.25" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.5"/>
+  <path d="M15.1 32C15.1 22.67 22.67 15.1 32 15.1C37.96 15.1 43.2 18.19 46.22 22.84" stroke="url(#uxg)" stroke-width="5.2" stroke-linecap="round"/>
+  <path d="M48.9 32C48.9 41.33 41.33 48.9 32 48.9C26.04 48.9 20.8 45.81 17.78 41.16" stroke="url(#uxg)" stroke-width="5.2" stroke-linecap="round"/>
+  <path d="M26.1 26.1L37.9 37.9M37.9 26.1L26.1 37.9" stroke="#FFFFFF" stroke-width="4.6" stroke-linecap="round"/>
 </svg>
