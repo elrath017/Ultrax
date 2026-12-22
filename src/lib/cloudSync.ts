@@ -16,7 +16,38 @@ import {
   type UnlockedVaultHandle,
 } from './cryptoVault'
 import { getFirebaseDb } from './firebase'
-import type { ApiKeyProfile, AppSettings, ChatMessage, Conversation } from '../types/chat'
+import type {
+  ApiKeyProfile,
+  AppSettings,
+  ChatMessage,
+  Conversation,
+  WebSearchConfig,
+} from '../types/chat'
+
+export interface VaultPayloadV2 {
+  version: 2
+  profiles: ApiKeyProfile[]
+  searchConfig?: WebSearchConfig
+}
+
+export interface DecryptedVaultContent {
+  profiles: ApiKeyProfile[]
+  searchConfig?: WebSearchConfig
+}
+
+function normalizeDecryptedVault(raw: unknown): DecryptedVaultContent {
+  if (Array.isArray(raw)) {
+    return { profiles: raw as ApiKeyProfile[] }
+  }
+  if (raw && typeof raw === 'object' && Array.isArray((raw as VaultPayloadV2).profiles)) {
+    const v2 = raw as VaultPayloadV2
+    return {
+      profiles: v2.profiles,
+      searchConfig: v2.searchConfig,
+    }
+  }
+  throw new Error('Decrypted vault format is invalid.')
+}
 
 /**
  * Strips heavy base64 image data from Firestore copies so conversations stay
@@ -153,37 +184,50 @@ export async function fetchCloudSettings(userId: string): Promise<Partial<AppSet
 }
 
 /**
- * Encrypts API keys client-side with AES-256-GCM before uploading to Firestore.
- * Returns both the uploaded opaque blob and the non-extractable session handle.
+ * Encrypts API keys (plus optional Tavily/Exa search keys) client-side with
+ * AES-256-GCM before uploading to Firestore.
  */
 export async function saveEncryptedVaultToCloud(
   userId: string,
   keyProfiles: ApiKeyProfile[],
   passphrase: string,
+  searchConfig?: WebSearchConfig,
 ): Promise<{ blob: EncryptedVaultBlob; handle: UnlockedVaultHandle }> {
   const db = getFirebaseDb()
   if (!db) {
     throw new Error('Firebase is not configured yet.')
   }
-  const { blob, handle } = await encryptVaultData(keyProfiles, passphrase, keyProfiles.length)
+  const payload: VaultPayloadV2 = {
+    version: 2,
+    profiles: keyProfiles,
+    searchConfig,
+  }
+  const { blob, handle } = await encryptVaultData(payload, passphrase, keyProfiles.length)
   const ref = doc(db, 'users', userId, 'vault', 'apiKeys')
   await setDoc(ref, blob)
   return { blob, handle }
 }
 
 /**
- * Re-encrypts and uploads API keys using an already-unlocked non-extractable CryptoKey.
+ * Re-encrypts and uploads API keys (and search keys) using an already-unlocked
+ * non-extractable CryptoKey.
  */
 export async function saveEncryptedVaultWithHandle(
   userId: string,
   keyProfiles: ApiKeyProfile[],
   handle: UnlockedVaultHandle,
+  searchConfig?: WebSearchConfig,
 ): Promise<EncryptedVaultBlob> {
   const db = getFirebaseDb()
   if (!db) {
     throw new Error('Firebase is not configured yet.')
   }
-  const blob = await encryptWithVaultHandle(keyProfiles, handle, keyProfiles.length)
+  const payload: VaultPayloadV2 = {
+    version: 2,
+    profiles: keyProfiles,
+    searchConfig,
+  }
+  const blob = await encryptWithVaultHandle(payload, handle, keyProfiles.length)
   const ref = doc(db, 'users', userId, 'vault', 'apiKeys')
   await setDoc(ref, blob)
   return blob
@@ -205,17 +249,14 @@ export async function fetchEncryptedVaultBlob(
 
 /**
  * Decrypts the remote encrypted vault using the user's passphrase in the browser.
- * Returns both decrypted profiles and the non-extractable CryptoKey handle.
+ * Supports both legacy v1 array vaults and v2 vaults containing search keys.
  */
 export async function unlockEncryptedVault(
   blob: EncryptedVaultBlob,
   passphrase: string,
-): Promise<{ profiles: ApiKeyProfile[]; handle: UnlockedVaultHandle }> {
-  const { data, handle } = await decryptVaultData<ApiKeyProfile[]>(blob, passphrase)
-  if (!Array.isArray(data)) {
-    throw new Error('Decrypted vault format is invalid.')
-  }
-  return { profiles: data, handle }
+): Promise<{ content: DecryptedVaultContent; handle: UnlockedVaultHandle }> {
+  const { data, handle } = await decryptVaultData<unknown>(blob, passphrase)
+  return { content: normalizeDecryptedVault(data), handle }
 }
 
 /**
@@ -224,10 +265,7 @@ export async function unlockEncryptedVault(
 export async function unlockEncryptedVaultWithHandle(
   blob: EncryptedVaultBlob,
   handle: UnlockedVaultHandle,
-): Promise<ApiKeyProfile[]> {
-  const data = await decryptWithVaultHandle<ApiKeyProfile[]>(blob, handle)
-  if (!Array.isArray(data)) {
-    throw new Error('Decrypted vault format is invalid.')
-  }
-  return data
+): Promise<DecryptedVaultContent> {
+  const data = await decryptWithVaultHandle<unknown>(blob, handle)
+  return normalizeDecryptedVault(data)
 }

@@ -1,13 +1,27 @@
 import { resolveActiveModelId } from '../config/providers'
-import type { ApiKeyProfile, AppSettings, Conversation, ExportBundle } from '../types/chat'
+import type {
+  ApiKeyProfile,
+  AppSettings,
+  Conversation,
+  ExportBundle,
+  WebSearchConfig,
+} from '../types/chat'
 
 const STORAGE_KEYS = {
   conversations: 'ultrax_conversations_v1',
   keyProfiles: 'ultrax_api_keys_v1',
   settings: 'ultrax_settings_v1',
+  searchConfig: 'ultrax_search_config_v1',
   activeChatId: 'ultrax_active_chat_id_v1',
   activeKeyId: 'ultrax_active_key_id_v1',
 } as const
+
+export const DEFAULT_SEARCH_CONFIG: WebSearchConfig = {
+  provider: 'auto',
+  tavilyApiKey: '',
+  exaApiKey: '',
+  maxResults: 5,
+}
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
@@ -82,6 +96,15 @@ export function loadSettings(): AppSettings {
 
 export function saveSettings(settings: AppSettings): boolean {
   return safeWrite(STORAGE_KEYS.settings, settings)
+}
+
+export function loadSearchConfig(): WebSearchConfig {
+  const saved = safeRead<Partial<WebSearchConfig>>(STORAGE_KEYS.searchConfig, {})
+  return { ...DEFAULT_SEARCH_CONFIG, ...saved }
+}
+
+export function saveSearchConfig(config: WebSearchConfig): boolean {
+  return safeWrite(STORAGE_KEYS.searchConfig, config)
 }
 
 export function loadActiveChatId(): string | null {

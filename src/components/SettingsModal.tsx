@@ -1,12 +1,27 @@
-import { Download, Settings, Trash2, Upload, X } from 'lucide-react'
+import {
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Globe,
+  Loader2,
+  Settings,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react'
 import { useRef, useState, type ChangeEvent } from 'react'
-import type { AppSettings, ExportBundle } from '../types/chat'
+import { performExaSearch, performTavilySearch } from '../lib/webSearch'
+import type { AppSettings, ExportBundle, WebSearchConfig, WebSearchProvider } from '../types/chat'
 
 interface SettingsModalProps {
   isOpen: boolean
   settings: AppSettings
+  searchConfig: WebSearchConfig
   onClose: () => void
   onChange: (next: AppSettings) => void
+  onChangeSearchConfig: (next: WebSearchConfig) => void
   onExportAll: (includeKeys: boolean) => void
   onImportAll: (bundle: ExportBundle) => void
   onClearAllData: () => void
@@ -15,8 +30,10 @@ interface SettingsModalProps {
 export function SettingsModal({
   isOpen,
   settings,
+  searchConfig,
   onClose,
   onChange,
+  onChangeSearchConfig,
   onExportAll,
   onImportAll,
   onClearAllData,
@@ -25,6 +42,14 @@ export function SettingsModal({
   const [importStatus, setImportStatus] = useState('')
   const [includeKeysOnExport, setIncludeKeysOnExport] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
+  const [showTavilyKey, setShowTavilyKey] = useState(false)
+  const [showExaKey, setShowExaKey] = useState(false)
+  const [testingSearch, setTestingSearch] = useState<'tavily' | 'exa' | null>(null)
+  const [searchTestMsg, setSearchTestMsg] = useState<{
+    provider: 'tavily' | 'exa'
+    ok: boolean
+    text: string
+  } | null>(null)
 
   if (!isOpen) return null
 
@@ -206,6 +231,229 @@ export function SettingsModal({
                   />
                 </label>
               </div>
+            </div>
+          </div>
+
+          {/* Web Search (Tavily & Exa) */}
+          <div className="space-y-3">
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--ux-text-muted)]">
+              <Globe className="h-3.5 w-3.5 text-sky-400" />
+              Web Search (Tavily &amp; Exa)
+            </h3>
+
+            <div className="rounded-2xl border border-[var(--ux-border)] bg-[var(--ux-bg)]/45 p-4 space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--ux-text-secondary)]">
+                    Search provider
+                  </label>
+                  <select
+                    value={searchConfig.provider}
+                    onChange={(e) =>
+                      onChangeSearchConfig({
+                        ...searchConfig,
+                        provider: e.target.value as WebSearchProvider,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="auto">Auto (Tavily → Exa → Native)</option>
+                    <option value="tavily">Tavily first</option>
+                    <option value="exa">Exa first</option>
+                    <option value="native">Native only (Gemini Paid / Groq GPT-OSS)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--ux-text-secondary)]">
+                    Results per query
+                  </label>
+                  <select
+                    value={searchConfig.maxResults}
+                    onChange={(e) =>
+                      onChangeSearchConfig({
+                        ...searchConfig,
+                        maxResults: Number(e.target.value) || 5,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value={3}>3 results (lowest tokens)</option>
+                    <option value={5}>5 results (balanced)</option>
+                    <option value={8}>8 results (thorough)</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Tavily key */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[var(--ux-text)]">
+                    Tavily API Key{' '}
+                    <span className="font-normal text-[var(--ux-text-muted)]">
+                      (1,000 free/mo · works in browser)
+                    </span>
+                  </span>
+                  <a
+                    href="https://app.tavily.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:text-indigo-300"
+                  >
+                    Get free key
+                    <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <input
+                      type={showTavilyKey ? 'text' : 'password'}
+                      value={searchConfig.tavilyApiKey}
+                      onChange={(e) =>
+                        onChangeSearchConfig({ ...searchConfig, tavilyApiKey: e.target.value })
+                      }
+                      placeholder="tvly-..."
+                      autoComplete="off"
+                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 pr-9 text-xs font-mono text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowTavilyKey((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--ux-text-muted)] hover:text-[var(--ux-text)] cursor-pointer"
+                    >
+                      {showTavilyKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={testingSearch === 'tavily' || !searchConfig.tavilyApiKey.trim()}
+                    onClick={async () => {
+                      setTestingSearch('tavily')
+                      setSearchTestMsg(null)
+                      try {
+                        const res = await performTavilySearch('test query', searchConfig.tavilyApiKey, 1)
+                        setSearchTestMsg({
+                          provider: 'tavily',
+                          ok: true,
+                          text: `Tavily connected (${res.sources.length} result returned).`,
+                        })
+                      } catch (err) {
+                        setSearchTestMsg({
+                          provider: 'tavily',
+                          ok: false,
+                          text: err instanceof Error ? err.message : 'Tavily test failed.',
+                        })
+                      } finally {
+                        setTestingSearch(null)
+                      }
+                    }}
+                    className="rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-xs font-medium text-[var(--ux-text-secondary)] hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer disabled:opacity-40 shrink-0"
+                  >
+                    {testingSearch === 'tavily' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      'Test'
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Exa key */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[var(--ux-text)]">
+                    Exa API Key{' '}
+                    <span className="font-normal text-[var(--ux-text-muted)]">
+                      ($10 free/mo · semantic search)
+                    </span>
+                  </span>
+                  <a
+                    href="https://dashboard.exa.ai"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:text-indigo-300"
+                  >
+                    Get free key
+                    <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <input
+                      type={showExaKey ? 'text' : 'password'}
+                      value={searchConfig.exaApiKey}
+                      onChange={(e) =>
+                        onChangeSearchConfig({ ...searchConfig, exaApiKey: e.target.value })
+                      }
+                      placeholder="Exa API key..."
+                      autoComplete="off"
+                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 pr-9 text-xs font-mono text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowExaKey((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--ux-text-muted)] hover:text-[var(--ux-text)] cursor-pointer"
+                    >
+                      {showExaKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={testingSearch === 'exa' || !searchConfig.exaApiKey.trim()}
+                    onClick={async () => {
+                      setTestingSearch('exa')
+                      setSearchTestMsg(null)
+                      try {
+                        const res = await performExaSearch(
+                          'latest technology news',
+                          searchConfig.exaApiKey,
+                          1,
+                          settings.preferLocalProxy,
+                        )
+                        setSearchTestMsg({
+                          provider: 'exa',
+                          ok: true,
+                          text: `Exa connected (${res.sources.length} result returned).`,
+                        })
+                      } catch (err) {
+                        setSearchTestMsg({
+                          provider: 'exa',
+                          ok: false,
+                          text: err instanceof Error ? err.message : 'Exa test failed.',
+                        })
+                      } finally {
+                        setTestingSearch(null)
+                      }
+                    }}
+                    className="rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-xs font-medium text-[var(--ux-text-secondary)] hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer disabled:opacity-40 shrink-0"
+                  >
+                    {testingSearch === 'exa' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      'Test'
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {searchTestMsg && (
+                <div
+                  className={`flex items-start gap-1.5 rounded-xl px-3 py-2 text-[11px] ${
+                    searchTestMsg.ok
+                      ? 'bg-emerald-500/10 text-emerald-400'
+                      : 'bg-rose-500/10 text-rose-400'
+                  }`}
+                >
+                  {searchTestMsg.ok && <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
+                  <span>{searchTestMsg.text}</span>
+                </div>
+              )}
+
+              <p className="text-[11px] leading-relaxed text-[var(--ux-text-muted)]">
+                Keys stay local and are encrypted inside your Cloud Vault (when unlocked) — never
+                stored in plaintext Firestore settings. Note: Exa may require localhost proxy due
+                to CORS; Tavily works directly on <code className="font-mono">ultrax.web.app</code>.
+              </p>
             </div>
           </div>
 

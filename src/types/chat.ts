@@ -91,6 +91,15 @@ export interface WebSearchSource {
   url: string
 }
 
+export type WebSearchProvider = 'auto' | 'tavily' | 'exa' | 'native'
+
+export interface WebSearchConfig {
+  provider: WebSearchProvider
+  tavilyApiKey: string
+  exaApiKey: string
+  maxResults: number
+}
+
 export interface ChatMessage {
   id: string
   role: MessageRole

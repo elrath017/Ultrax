@@ -11,13 +11,15 @@ import {
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { supportsNativeWebSearch } from '../lib/aiClient'
 import { formatFileSize, generateId } from '../lib/id'
-import type { ApiKeyProfile, Attachment, HandoffMode } from '../types/chat'
+import { hasExternalSearchKey } from '../lib/webSearch'
+import type { ApiKeyProfile, Attachment, HandoffMode, WebSearchConfig } from '../types/chat'
 import { ProviderBadge } from './ProviderBadge'
 
 interface ComposerProps {
   activeKey: ApiKeyProfile | null
   activeModel: string
   handoffMode: HandoffMode
+  searchConfig: WebSearchConfig
   webSearchEnabled: boolean
   isGenerating: boolean
   hasMessages: boolean
@@ -38,6 +40,7 @@ export function Composer({
   activeKey,
   activeModel,
   handoffMode,
+  searchConfig,
   webSearchEnabled,
   isGenerating,
   hasMessages,
@@ -47,7 +50,20 @@ export function Composer({
   onOpenKeyVault,
   onInspectContext,
 }: ComposerProps) {
-  const searchSupported = supportsNativeWebSearch(activeKey, activeModel || activeKey?.defaultModel || '')
+  const nativeSearchSupported = supportsNativeWebSearch(
+    activeKey,
+    activeModel || activeKey?.defaultModel || '',
+  )
+  const externalSearchReady =
+    searchConfig.provider !== 'native' && hasExternalSearchKey(searchConfig)
+  const searchSupported = externalSearchReady || nativeSearchSupported
+  const searchLabel = externalSearchReady
+    ? searchConfig.provider === 'exa' && searchConfig.exaApiKey.trim()
+      ? 'Exa'
+      : searchConfig.tavilyApiKey.trim()
+        ? 'Tavily'
+        : 'Exa'
+    : 'Search'
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -212,15 +228,19 @@ export function Composer({
                     : 'border-transparent text-[var(--ux-text-muted)] hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)]'
               }`}
               title={
-                searchSupported
-                  ? activeKey?.providerId === 'gemini'
-                    ? 'Toggle live Google Search grounding (Gemini)'
-                    : 'Toggle live Browser Search (Groq GPT-OSS)'
-                  : 'Web search works natively with Gemini or Groq GPT-OSS models'
+                externalSearchReady
+                  ? `Toggle live web search via ${searchLabel} (works with every model)`
+                  : nativeSearchSupported
+                    ? activeKey?.providerId === 'gemini'
+                      ? 'Toggle native Google Search grounding (requires billing-linked Gemini key) — or add free Tavily/Exa in Settings'
+                      : 'Toggle live Browser Search (Groq GPT-OSS)'
+                    : 'Add a free Tavily or Exa key in Settings → Web Search to search with any model'
               }
             >
               <Globe className="h-3.5 w-3.5" />
-              <span className="hidden xs:inline sm:inline">Search</span>
+              <span className="hidden xs:inline sm:inline">
+                {webSearchEnabled && externalSearchReady ? searchLabel : 'Search'}
+              </span>
             </button>
 
             <button

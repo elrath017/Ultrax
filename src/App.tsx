@@ -42,20 +42,28 @@ import { createGoogleProvider, getFirebaseAuth, isFirebaseConfigured } from './l
 import { deriveChatTitle, formatTokenCount, generateId } from './lib/id'
 import {
   buildExportBundle,
+  DEFAULT_SEARCH_CONFIG,
   DEFAULT_SETTINGS,
   exportConversationAsMarkdown,
   loadActiveChatId,
   loadActiveKeyId,
   loadConversations,
   loadKeyProfiles,
+  loadSearchConfig,
   loadSettings,
   saveActiveChatId,
   saveActiveKeyId,
   saveConversations,
   saveKeyProfiles,
+  saveSearchConfig,
   saveSettings,
   triggerFileDownload,
 } from './lib/storage'
+import {
+  formatSearchContextForPrompt,
+  hasExternalSearchKey,
+  runExternalWebSearch,
+} from './lib/webSearch'
 import type {
   ApiKeyProfile,
   AppSettings,
@@ -66,11 +74,13 @@ import type {
   HandoffMode,
   ProviderId,
   SwitchContextMeta,
+  WebSearchConfig,
+  WebSearchSource,
 } from './types/chat'
 
-function getVaultFingerprint(profiles: ApiKeyProfile[]): string {
-  return JSON.stringify(
-    profiles.map((k) => ({
+function getVaultFingerprint(profiles: ApiKeyProfile[], searchConfig?: WebSearchConfig): string {
+  return JSON.stringify({
+    profiles: profiles.map((k) => ({
       id: k.id,
       label: k.label,
       providerId: k.providerId,
@@ -81,7 +91,15 @@ function getVaultFingerprint(profiles: ApiKeyProfile[]): string {
       enabled: k.enabled,
       useProxy: k.useProxy,
     })),
-  )
+    searchConfig: searchConfig
+      ? {
+          provider: searchConfig.provider,
+          tavilyApiKey: searchConfig.tavilyApiKey,
+          exaApiKey: searchConfig.exaApiKey,
+          maxResults: searchConfig.maxResults,
+        }
+      : undefined,
+  })
 }
 
 function createEmptyConversation(activeKey?: ApiKeyProfile | null, model?: string): Conversation {
@@ -103,6 +121,7 @@ export function App() {
   const [keyProfiles, setKeyProfiles] = useState<ApiKeyProfile[]>(() => loadKeyProfiles())
   const [conversations, setConversations] = useState<Conversation[]>(() => loadConversations())
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings())
+  const [searchConfig, setSearchConfig] = useState<WebSearchConfig>(() => loadSearchConfig())
   const [activeChatId, setActiveChatId] = useState<string | null>(() => loadActiveChatId())
   const [activeKeyId, setActiveKeyId] = useState<string | null>(() => loadActiveKeyId())
   const [activeModel, setActiveModel] = useState<string>('')
@@ -135,6 +154,8 @@ export function App() {
   conversationsRef.current = conversations
   const keyProfilesRef = useRef<ApiKeyProfile[]>(keyProfiles)
   keyProfilesRef.current = keyProfiles
+  const searchConfigRef = useRef<WebSearchConfig>(searchConfig)
+  searchConfigRef.current = searchConfig
 
   const enabledKeys = useMemo(() => keyProfiles.filter((k) => k.enabled), [keyProfiles])
 
@@ -186,6 +207,10 @@ export function App() {
   }, [settings])
 
   useEffect(() => {
+    saveSearchConfig(searchConfig)
+  }, [searchConfig])
+
+  useEffect(() => {
     saveActiveChatId(activeChatId)
   }, [activeChatId])
 
@@ -225,19 +250,28 @@ export function App() {
         if (!cachedHandle) return
         if (!blob) {
           setVaultHandle(cachedHandle)
-          lastSyncedVaultFpRef.current = getVaultFingerprint(keyProfilesRef.current)
+          lastSyncedVaultFpRef.current = getVaultFingerprint(
+            keyProfilesRef.current,
+            searchConfigRef.current,
+          )
           return
         }
         if (blob.salt === cachedHandle.salt) {
           try {
             const decrypted = await unlockEncryptedVaultWithHandle(blob, cachedHandle)
             setVaultHandle(cachedHandle)
+            const nextSearch = decrypted.searchConfig
+              ? { ...DEFAULT_SEARCH_CONFIG, ...decrypted.searchConfig }
+              : searchConfigRef.current
+            if (decrypted.searchConfig) {
+              setSearchConfig(nextSearch)
+            }
             setKeyProfiles((prev) => {
               const merged = new Map<string, ApiKeyProfile>()
               for (const k of prev) merged.set(k.id, k)
-              for (const k of decrypted) merged.set(k.id, k)
+              for (const k of decrypted.profiles) merged.set(k.id, k)
               const next = Array.from(merged.values())
-              lastSyncedVaultFpRef.current = getVaultFingerprint(next)
+              lastSyncedVaultFpRef.current = getVaultFingerprint(next, nextSearch)
               return next
             })
           } catch {
@@ -325,16 +359,16 @@ export function App() {
     return () => window.clearTimeout(timer)
   }, [conversations, cloudUser, isGenerating])
 
-  // Auto-encrypt & push API key edits to Firestore once vault is unlocked
+  // Auto-encrypt & push API key + Tavily/Exa search key edits to Firestore once vault is unlocked
   useEffect(() => {
     if (!cloudUser || !vaultHandle) return
-    const fp = getVaultFingerprint(keyProfiles)
+    const fp = getVaultFingerprint(keyProfiles, searchConfig)
     if (lastSyncedVaultFpRef.current === fp) return
 
     const uid = cloudUser.uid
     const timer = window.setTimeout(() => {
       setVaultSyncing(true)
-      saveEncryptedVaultWithHandle(uid, keyProfiles, vaultHandle)
+      saveEncryptedVaultWithHandle(uid, keyProfiles, vaultHandle, searchConfig)
         .then((blob) => {
           lastSyncedVaultFpRef.current = fp
           setRemoteVaultMeta(blob)
@@ -344,7 +378,7 @@ export function App() {
     }, 800)
 
     return () => window.clearTimeout(timer)
-  }, [keyProfiles, cloudUser, vaultHandle])
+  }, [keyProfiles, searchConfig, cloudUser, vaultHandle])
 
   // Keep activeModel synced when activeKey changes initially
   useEffect(() => {
@@ -592,14 +626,79 @@ export function App() {
       setIsGenerating(true)
       shouldAutoScrollRef.current = true
 
+      // Optionally enrich the prompt with live Tavily / Exa search results (works with every model!)
+      let finalPayload = payload
+      let useNativeSearch = webSearchEnabled
+      let externalSources: WebSearchSource[] | undefined
+      let externalQueries: string[] | undefined
+
+      const latestUserMsg = [...convSnapshot.messages]
+        .reverse()
+        .find((m) => m.role === 'user' && m.content.trim())
+
+      if (
+        webSearchEnabled &&
+        searchConfig.provider !== 'native' &&
+        hasExternalSearchKey(searchConfig) &&
+        latestUserMsg
+      ) {
+        useNativeSearch = false
+        try {
+          const searchResult = await runExternalWebSearch(
+            latestUserMsg.content,
+            searchConfig,
+            settings.preferLocalProxy,
+            controller.signal,
+          )
+          const searchBlock = formatSearchContextForPrompt(searchResult)
+          finalPayload = {
+            ...payload,
+            systemInstruction: [payload.systemInstruction, searchBlock]
+              .filter(Boolean)
+              .join('\n\n'),
+          }
+          externalSources = searchResult.sources
+          externalQueries = [
+            `${searchResult.provider === 'tavily' ? 'Tavily' : 'Exa'}: ${searchResult.query.slice(0, 80)}`,
+          ]
+          updateConversation(convSnapshot.id, (c) => ({
+            ...c,
+            messages: c.messages.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, sources: externalSources, searchQueries: externalQueries }
+                : m,
+            ),
+          }))
+        } catch (searchErr) {
+          if (searchErr instanceof DOMException && searchErr.name === 'AbortError') {
+            updateConversation(convSnapshot.id, (c) => ({
+              ...c,
+              messages: c.messages.map((m) =>
+                m.id === assistantMsgId ? { ...m, isStreaming: false } : m,
+              ),
+            }))
+            if (abortControllerRef.current === controller) {
+              abortControllerRef.current = null
+              setIsGenerating(false)
+            }
+            return
+          }
+          showToast(
+            searchErr instanceof Error
+              ? `${searchErr.message} — answering without web search`
+              : 'Web search failed — answering without web search',
+          )
+        }
+      }
+
       try {
         const result = await sendChatCompletion({
           profile: targetKey,
           model: targetModel,
-          payload,
+          payload: finalPayload,
           temperature: settings.temperature,
           streaming: settings.streaming,
-          webSearch: webSearchEnabled,
+          webSearch: useNativeSearch,
           preferLocalProxy: settings.preferLocalProxy,
           signal: controller.signal,
           callbacks: {
@@ -612,8 +711,8 @@ export function App() {
                         ...m,
                         content: fullText,
                         reasoning: fullReasoning,
-                        sources: grounding?.sources,
-                        searchQueries: grounding?.searchQueries,
+                        sources: externalSources ?? grounding?.sources,
+                        searchQueries: externalQueries ?? grounding?.searchQueries,
                         isStreaming: true,
                       }
                     : m,
@@ -632,8 +731,8 @@ export function App() {
                   ...m,
                   content: result.content || '(Empty response)',
                   reasoning: result.reasoning,
-                  sources: result.grounding?.sources,
-                  searchQueries: result.grounding?.searchQueries,
+                  sources: externalSources ?? result.grounding?.sources,
+                  searchQueries: externalQueries ?? result.grounding?.searchQueries,
                   isStreaming: false,
                 }
               : m,
@@ -716,7 +815,7 @@ export function App() {
         }
       }
     },
-    [settings, webSearchEnabled, updateConversation, getNextFallbackKey, showToast],
+    [settings, searchConfig, webSearchEnabled, updateConversation, getNextFallbackKey, showToast],
   )
 
   const handleSend = useCallback(
@@ -911,18 +1010,19 @@ export function App() {
         cloudUser.uid,
         keyProfiles,
         passphrase,
+        searchConfig,
       )
       setRemoteVaultMeta(blob)
       setVaultHandle(handle)
-      lastSyncedVaultFpRef.current = getVaultFingerprint(keyProfiles)
+      lastSyncedVaultFpRef.current = getVaultFingerprint(keyProfiles, searchConfig)
       if (rememberOnDevice) {
         await saveDeviceVaultHandle(cloudUser.uid, handle)
       } else {
         await clearDeviceVaultHandle(cloudUser.uid)
       }
-      showToast('API keys encrypted — future changes auto-sync!')
+      showToast('API & search keys encrypted — future changes auto-sync!')
     },
-    [cloudUser, keyProfiles, showToast],
+    [cloudUser, keyProfiles, searchConfig, showToast],
   )
 
   const handleDecryptAndLoadVault = useCallback(
@@ -930,7 +1030,14 @@ export function App() {
       if (!cloudUser) throw new Error('Sign in first.')
       const blob = remoteVaultMeta ?? (await fetchEncryptedVaultBlob(cloudUser.uid))
       if (!blob) throw new Error('No cloud vault found.')
-      const { profiles: decrypted, handle } = await unlockEncryptedVault(blob, passphrase)
+      const { content, handle } = await unlockEncryptedVault(blob, passphrase)
+      const decrypted = content.profiles
+      const nextSearch = content.searchConfig
+        ? { ...DEFAULT_SEARCH_CONFIG, ...content.searchConfig }
+        : searchConfigRef.current
+      if (content.searchConfig) {
+        setSearchConfig(nextSearch)
+      }
       setVaultHandle(handle)
       if (rememberOnDevice) {
         await saveDeviceVaultHandle(cloudUser.uid, handle)
@@ -942,7 +1049,7 @@ export function App() {
         for (const k of prev) merged.set(k.id, k)
         for (const k of decrypted) merged.set(k.id, k)
         const next = Array.from(merged.values())
-        lastSyncedVaultFpRef.current = getVaultFingerprint(next)
+        lastSyncedVaultFpRef.current = getVaultFingerprint(next, nextSearch)
         return next
       })
       if (!activeKeyId && decrypted[0]) {
@@ -1019,6 +1126,7 @@ export function App() {
     setConversations([])
     setKeyProfiles([])
     setSettings(DEFAULT_SETTINGS)
+    setSearchConfig(DEFAULT_SEARCH_CONFIG)
     setActiveChatId(null)
     setActiveKeyId(null)
     setActiveModel('')
@@ -1188,6 +1296,7 @@ export function App() {
           activeKey={activeKey}
           activeModel={resolvedModel}
           handoffMode={settings.handoffMode}
+          searchConfig={searchConfig}
           webSearchEnabled={webSearchEnabled}
           isGenerating={isGenerating}
           hasMessages={Boolean(activeConversation?.messages.length)}
@@ -1274,8 +1383,10 @@ export function App() {
       <SettingsModal
         isOpen={settingsOpen}
         settings={settings}
+        searchConfig={searchConfig}
         onClose={() => setSettingsOpen(false)}
         onChange={setSettings}
+        onChangeSearchConfig={setSearchConfig}
         onExportAll={handleExportAll}
         onImportAll={handleImportAll}
         onClearAllData={handleClearAllData}

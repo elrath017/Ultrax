@@ -34,6 +34,7 @@ export function ModelSwitcher({
   onOpenKeyVault,
 }: ModelSwitcherProps) {
   const [open, setOpen] = useState(false)
+  const [expandedKeyId, setExpandedKeyId] = useState<string | null>(null)
   const [customModelInput, setCustomModelInput] = useState('')
   const [syncingKeyId, setSyncingKeyId] = useState<string | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -46,10 +47,14 @@ export function ModelSwitcher({
     const handleClickOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false)
+        setExpandedKeyId(null)
       }
     }
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key === 'Escape') {
+        setOpen(false)
+        setExpandedKeyId(null)
+      }
     }
     document.addEventListener('mousedown', handleClickOutside)
     document.addEventListener('keydown', handleEscape)
@@ -63,7 +68,13 @@ export function ModelSwitcher({
     <div ref={containerRef} className="relative">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          setOpen((v) => {
+            const next = !v
+            if (!next) setExpandedKeyId(null)
+            return next
+          })
+        }}
         className="group flex items-center gap-2 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] px-3 py-1.5 text-left transition hover:border-[var(--ux-border-strong)] hover:bg-[var(--ux-surface-hover)] cursor-pointer max-w-[300px] sm:max-w-[380px]"
       >
         {activeKey ? (
@@ -99,7 +110,7 @@ export function ModelSwitcher({
           <div className="border-b border-[var(--ux-border)] px-3.5 py-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ux-text-muted)]">
-                Switch API Key & Model
+                Switch API Key &amp; Model
               </span>
               {hasMessages && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-400">
@@ -110,7 +121,7 @@ export function ModelSwitcher({
             </div>
           </div>
 
-          <div className="max-h-[340px] overflow-y-auto p-2 space-y-2">
+          <div className="max-h-[360px] overflow-y-auto p-2 space-y-2">
             {enabledKeys.length === 0 ? (
               <div className="px-3 py-6 text-center">
                 <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
@@ -125,6 +136,7 @@ export function ModelSwitcher({
               enabledKeys.map((keyProfile) => {
                 const preset = getProviderPreset(keyProfile.providerId)
                 const isActiveKey = activeKey?.id === keyProfile.id
+                const isDropdownOpen = expandedKeyId === keyProfile.id
                 const modelIds = Array.from(
                   new Set([
                     keyProfile.defaultModel,
@@ -133,25 +145,44 @@ export function ModelSwitcher({
                   ]),
                 ).filter(Boolean)
 
+                const currentKeyModel = isActiveKey ? displayModel : keyProfile.defaultModel
+                const currentModelMeta = preset.models.find((m) => m.id === currentKeyModel)
+
                 return (
                   <div
                     key={keyProfile.id}
-                    className={`rounded-xl border p-2 transition ${
+                    className={`rounded-xl border p-2.5 transition space-y-2 ${
                       isActiveKey
-                        ? 'border-indigo-500/40 bg-indigo-500/[0.06]'
-                        : 'border-[var(--ux-border)] bg-[var(--ux-bg)]/40'
+                        ? 'border-indigo-500/45 bg-indigo-500/[0.06]'
+                        : 'border-[var(--ux-border)] bg-[var(--ux-bg)]/45 hover:border-[var(--ux-border-strong)]'
                     }`}
                   >
-                    <div className="flex items-center justify-between px-1.5 pb-1.5">
-                      <div className="flex items-center gap-2 min-w-0">
+                    {/* Key header row — click to activate key with its current default model */}
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelect(keyProfile.id, currentKeyModel)
+                          setOpen(false)
+                          setExpandedKeyId(null)
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                        title={`Switch to ${keyProfile.label}`}
+                      >
                         <ProviderBadge providerId={keyProfile.providerId} size="xs" />
                         <span className="truncate text-xs font-semibold text-[var(--ux-text)]">
                           {keyProfile.label}
                         </span>
-                        <span className="text-[10px] text-[var(--ux-text-muted)]">
+                        <span className="text-[10px] text-[var(--ux-text-muted)] shrink-0">
                           {preset.shortName}
                         </span>
-                      </div>
+                        {isActiveKey && (
+                          <span className="rounded-full bg-indigo-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-indigo-400 shrink-0">
+                            Active
+                          </span>
+                        )}
+                      </button>
+
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
@@ -187,50 +218,88 @@ export function ModelSwitcher({
                       </div>
                     </div>
 
-                    <div className="space-y-0.5">
-                      {modelIds.map((modelId) => {
-                        const presetMeta = preset.models.find((m) => m.id === modelId)
-                        const isSelected = isActiveKey && displayModel === modelId
-                        return (
-                          <button
-                            key={modelId}
-                            type="button"
-                            onClick={() => {
-                              onSelect(keyProfile.id, modelId)
-                              setOpen(false)
-                            }}
-                            className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition cursor-pointer ${
-                              isSelected
-                                ? 'bg-indigo-500/20 text-[var(--ux-text)] font-medium'
-                                : 'text-[var(--ux-text-secondary)] hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)]'
+                    {/* Compact model dropdown trigger */}
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedKeyId((prev) =>
+                            prev === keyProfile.id ? null : keyProfile.id,
+                          )
+                        }
+                        className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-left text-xs transition hover:border-indigo-500/40 cursor-pointer"
+                      >
+                        <div className="min-w-0 flex-1 flex items-center gap-2">
+                          <span className="truncate font-mono text-[11px] text-[var(--ux-text)]">
+                            {currentModelMeta?.label || currentKeyModel}
+                          </span>
+                          <span className="text-[10px] text-[var(--ux-text-muted)] shrink-0">
+                            ({modelIds.length})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {currentModelMeta?.free && (
+                            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-emerald-400">
+                              Free
+                            </span>
+                          )}
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 text-[var(--ux-text-muted)] transition-transform ${
+                              isDropdownOpen ? 'rotate-180' : ''
                             }`}
-                          >
-                            <div className="min-w-0 flex-1 pr-2">
-                              <div className="truncate">
-                                {presetMeta?.label || modelId}
-                              </div>
-                              {presetMeta && (
-                                <div className="truncate font-mono text-[10px] text-[var(--ux-text-muted)]">
-                                  {modelId}
+                          />
+                        </div>
+                      </button>
+
+                      {/* Expandable list of models for this key only */}
+                      {isDropdownOpen && (
+                        <div className="mt-1.5 max-h-[190px] overflow-y-auto rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] p-1 space-y-0.5">
+                          {modelIds.map((modelId) => {
+                            const presetMeta = preset.models.find((m) => m.id === modelId)
+                            const isSelected = isActiveKey && displayModel === modelId
+                            return (
+                              <button
+                                key={modelId}
+                                type="button"
+                                onClick={() => {
+                                  onSelect(keyProfile.id, modelId)
+                                  setExpandedKeyId(null)
+                                  setOpen(false)
+                                }}
+                                className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-indigo-500/20 text-[var(--ux-text)] font-medium'
+                                    : 'text-[var(--ux-text-secondary)] hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)]'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1 pr-2">
+                                  <div className="truncate text-[11px]">
+                                    {presetMeta?.label || modelId}
+                                  </div>
+                                  {presetMeta && (
+                                    <div className="truncate font-mono text-[10px] text-[var(--ux-text-muted)]">
+                                      {modelId}
+                                    </div>
+                                  )}
                                 </div>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {presetMeta?.reasoning && (
-                                <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-violet-400">
-                                  Think
-                                </span>
-                              )}
-                              {presetMeta?.free && (
-                                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-emerald-400">
-                                  Free
-                                </span>
-                              )}
-                              {isSelected && <Check className="h-3.5 w-3.5 text-indigo-400" />}
-                            </div>
-                          </button>
-                        )
-                      })}
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {presetMeta?.reasoning && (
+                                    <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-violet-400">
+                                      Think
+                                    </span>
+                                  )}
+                                  {presetMeta?.free && (
+                                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-emerald-400">
+                                      Free
+                                    </span>
+                                  )}
+                                  {isSelected && <Check className="h-3.5 w-3.5 text-indigo-400" />}
+                                </div>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )
@@ -246,6 +315,7 @@ export function ModelSwitcher({
                 if (!trimmed) return
                 onSelect(activeKey.id, trimmed)
                 setCustomModelInput('')
+                setExpandedKeyId(null)
                 setOpen(false)
               }}
               className="border-t border-[var(--ux-border)] px-3 py-2 flex items-center gap-2"
@@ -272,6 +342,7 @@ export function ModelSwitcher({
               type="button"
               onClick={() => {
                 setOpen(false)
+                setExpandedKeyId(null)
                 onOpenKeyVault()
               }}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--ux-surface-hover)] px-3 py-2 text-xs font-semibold text-[var(--ux-text)] transition hover:bg-indigo-500 hover:text-white cursor-pointer"
