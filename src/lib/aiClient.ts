@@ -68,6 +68,12 @@ function shouldUseProxy(profile: ApiKeyProfile, preferLocalProxy: boolean): bool
   return false
 }
 
+function isLocalhostEnv(): boolean {
+  if (typeof window === 'undefined') return false
+  const host = window.location.hostname
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]'
+}
+
 async function smartFetch(
   targetUrl: string,
   init: RequestInit,
@@ -79,10 +85,17 @@ async function smartFetch(
 
   const proxyHeaders = new Headers(init.headers)
   proxyHeaders.set('x-ultrax-target', targetUrl)
-  return fetch('/api/proxy', {
+  const res = await fetch('/api/proxy', {
     ...init,
     headers: proxyHeaders,
   })
+  const contentType = res.headers.get('content-type') || ''
+  if (contentType.includes('text/html')) {
+    throw new ProviderApiError(
+      'Local proxy (/api/proxy) only works on localhost (npm run dev), not on static hosting like ultrax.web.app. Turn OFF "Route through local dev proxy" for this key and use a Cloudflare Worker proxy URL as the API Base URL instead.',
+    )
+  }
+  return res
 }
 
 async function parseErrorMessage(response: Response): Promise<string> {
@@ -383,8 +396,18 @@ export async function sendChatCompletion({
     // Helpful CORS hint when direct browser fetch fails
     const message = err instanceof Error ? err.message : 'Network request failed'
     if (/failed to fetch|networkerror|load failed/i.test(message) && !useProxy) {
+      if (isLocalhostEnv()) {
+        throw new ProviderApiError(
+          `Network/CORS error connecting to ${preset.name}. Check your internet/base URL, or enable "Route through local dev proxy" for this key in the API Key Vault.`,
+        )
+      }
+      if (profile.providerId === 'inferway') {
+        throw new ProviderApiError(
+          `Inferway AI blocked direct browser access (CORS) on ${window.location.hostname}. Deploy cloudflare-worker/inferway-proxy.js (free) and paste https://<your-worker>.workers.dev/v1 into Inferway's API Base URL — with Local Proxy turned OFF.`,
+        )
+      }
       throw new ProviderApiError(
-        `Network/CORS error connecting to ${preset.name}. Check your internet/base URL, or enable "Use Local Proxy" for this key in the API Key Vault.`,
+        `Network/CORS error connecting to ${preset.name} from ${window.location.hostname}. Check your internet/base URL; if this API blocks browser CORS, point API Base URL to a Cloudflare Worker proxy or run Ultrax locally with "npm run dev" + Local Proxy.`,
       )
     }
     throw new ProviderApiError(message)

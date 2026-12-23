@@ -49,7 +49,25 @@
         ]
       },
       {
-        "source": "**/*.@(js|css|woff|woff2|ttf|svg|png|webp)",
+        "source": "/favicon.svg",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "source": "/manifest.webmanifest",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "source": "/assets/**/*.@(js|css|woff|woff2|ttf|svg|png|webp)",
         "headers": [
           {
             "key": "Cache-Control",

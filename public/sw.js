@@ -1,5 +1,5 @@
-const CACHE_NAME = 'ultrax-shell-v1'
-const APP_SHELL = ['/', '/index.html', '/favicon.svg', '/manifest.webmanifest']
+const CACHE_NAME = 'ultrax-shell-v3'
+const APP_SHELL = ['/', '/index.html', '/favicon.svg?v=2', '/manifest.webmanifest?v=2']
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

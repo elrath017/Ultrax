@@ -19,6 +19,8 @@ import { WelcomeScreen } from './components/WelcomeScreen'
 import {
   detectGradioSpaceCategory,
   getGradioFallbackPresets,
+  type GradioSpaceCategory,
+  type GradioSpacePreset,
 } from './config/gradioSpaces'
 import { getProviderPreset } from './config/providers'
 import {
@@ -37,6 +39,7 @@ import {
   saveEncryptedVaultToCloud,
   saveEncryptedVaultWithHandle,
   subscribeToCloudConversations,
+  subscribeToEncryptedVault,
   unlockEncryptedVault,
   unlockEncryptedVaultWithHandle,
 } from './lib/cloudSync'
@@ -167,13 +170,68 @@ export function App() {
   const lastPushedMapRef = useRef<Map<string, number>>(new Map())
   const knownSyncedIdsRef = useRef<Set<string>>(new Set())
   const initialCloudLoadDoneRef = useRef(false)
+  const initialVaultLoadDoneRef = useRef(false)
   const lastSyncedVaultFpRef = useRef<string | null>(null)
+  const lastAppliedVaultCipherRef = useRef<string | null>(null)
+  const vaultHandleRef = useRef<UnlockedVaultHandle | null>(vaultHandle)
+  vaultHandleRef.current = vaultHandle
+  const isGeneratingRef = useRef<boolean>(isGenerating)
+  isGeneratingRef.current = isGenerating
+  const activeKeyIdRef = useRef<string | null>(activeKeyId)
+  activeKeyIdRef.current = activeKeyId
   const conversationsRef = useRef<Conversation[]>(conversations)
   conversationsRef.current = conversations
   const keyProfilesRef = useRef<ApiKeyProfile[]>(keyProfiles)
   keyProfilesRef.current = keyProfiles
   const searchConfigRef = useRef<WebSearchConfig>(searchConfig)
   searchConfigRef.current = searchConfig
+
+  /**
+   * Authoritatively replaces local API keys with the decrypted cloud list so
+   * deletions and reordering made on another device match 1:1 with zero zombie keys.
+   * Only transient runtime status fields (`lastStatus`, `lastError`, `lastUsedAt`)
+   * are preserved from matching local profiles.
+   */
+  const applyCloudVaultContent = useCallback(
+    (decrypted: { profiles: ApiKeyProfile[]; searchConfig?: WebSearchConfig }, cipher?: string) => {
+      const nextSearch = decrypted.searchConfig
+        ? { ...DEFAULT_SEARCH_CONFIG, ...decrypted.searchConfig }
+        : searchConfigRef.current
+      if (decrypted.searchConfig) {
+        setSearchConfig(nextSearch)
+      }
+
+      const localById = new Map(keyProfilesRef.current.map((k) => [k.id, k]))
+      const exactCloudProfiles: ApiKeyProfile[] = decrypted.profiles.map((remote) => {
+        const local = localById.get(remote.id)
+        return local
+          ? {
+              ...remote,
+              lastStatus: local.lastStatus ?? remote.lastStatus,
+              lastError: local.lastError ?? remote.lastError,
+              lastUsedAt: local.lastUsedAt ?? remote.lastUsedAt,
+            }
+          : remote
+      })
+
+      lastSyncedVaultFpRef.current = getVaultFingerprint(exactCloudProfiles, nextSearch)
+      if (cipher) {
+        lastAppliedVaultCipherRef.current = cipher
+      }
+      setKeyProfiles(exactCloudProfiles)
+
+      const currentActiveId = activeKeyIdRef.current
+      if (!currentActiveId || !exactCloudProfiles.some((k) => k.id === currentActiveId && k.enabled)) {
+        const nextEnabled = [...exactCloudProfiles]
+          .filter((k) => k.enabled)
+          .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))[0]
+        setActiveKeyId(nextEnabled?.id ?? null)
+        setActiveModel(nextEnabled?.defaultModel ?? '')
+      }
+      return exactCloudProfiles
+    },
+    [],
+  )
 
   const enabledKeys = useMemo(
     () =>
@@ -256,61 +314,121 @@ export function App() {
         setRemoteVaultMeta(null)
         setVaultHandle(null)
         lastSyncedVaultFpRef.current = null
+        lastAppliedVaultCipherRef.current = null
         lastPushedMapRef.current.clear()
         knownSyncedIdsRef.current.clear()
         initialCloudLoadDoneRef.current = false
+        initialVaultLoadDoneRef.current = false
       }
     })
   }, [])
 
-  // Subscribe to real-time Firestore conversations, load vault metadata & restore cached CryptoKey
+  // Subscribe to real-time Firestore conversations & encrypted vault, plus periodic/focus auto-sync
   useEffect(() => {
     if (!cloudUser) return
     const uid = cloudUser.uid
     knownSyncedIdsRef.current = loadSyncedChatIds(uid)
     initialCloudLoadDoneRef.current = false
+    initialVaultLoadDoneRef.current = false
     setSyncStatus('syncing')
     setSyncError(null)
 
+    const syncVaultBlob = async (blob: EncryptedVaultBlob | null, handleOverride?: UnlockedVaultHandle | null) => {
+      setRemoteVaultMeta(blob)
+      const handle = handleOverride ?? vaultHandleRef.current
+      if (!handle) return
+      if (!blob) {
+        lastSyncedVaultFpRef.current = getVaultFingerprint(
+          keyProfilesRef.current,
+          searchConfigRef.current,
+        )
+        return
+      }
+      if (blob.salt !== handle.salt) {
+        // Passphrase rotated on another device — clear stale handle
+        await clearDeviceVaultHandle(uid)
+        setVaultHandle(null)
+        lastSyncedVaultFpRef.current = null
+        lastAppliedVaultCipherRef.current = null
+        return
+      }
+      if (lastAppliedVaultCipherRef.current === blob.ciphertext) return
+      try {
+        const decrypted = await unlockEncryptedVaultWithHandle(blob, handle)
+        applyCloudVaultContent(decrypted, blob.ciphertext)
+      } catch {
+        await clearDeviceVaultHandle(uid)
+        setVaultHandle(null)
+      }
+    }
+
+    const applyCloudChatsSnapshot = (
+      cloudChats: Conversation[],
+      removedIds: string[],
+      fromCache: boolean,
+    ) => {
+      const cloudIds = new Set(cloudChats.map((c) => c.id))
+      const deletedIds = new Set<string>(removedIds)
+
+      // Authoritative server snapshot: any chat previously synced that is no longer
+      // present on the server was deleted on another device — remove it locally!
+      if (!fromCache) {
+        initialCloudLoadDoneRef.current = true
+        for (const knownId of knownSyncedIdsRef.current) {
+          if (!cloudIds.has(knownId)) {
+            deletedIds.add(knownId)
+          }
+        }
+      }
+
+      if (deletedIds.size > 0) {
+        for (const delId of deletedIds) {
+          lastPushedMapRef.current.delete(delId)
+          knownSyncedIdsRef.current.delete(delId)
+        }
+        setActiveChatId((curr) => (curr && deletedIds.has(curr) ? null : curr))
+      }
+
+      for (const cc of cloudChats) {
+        lastPushedMapRef.current.set(cc.id, cc.updatedAt)
+        knownSyncedIdsRef.current.add(cc.id)
+      }
+      saveSyncedChatIds(uid, knownSyncedIdsRef.current)
+
+      setConversations((localChats) => {
+        const merged = new Map<string, Conversation>()
+        for (const lc of localChats) {
+          if (deletedIds.has(lc.id)) continue
+          merged.set(lc.id, lc)
+        }
+        for (const cc of cloudChats) {
+          const existing = merged.get(cc.id)
+          // Don't overwrite an actively streaming local chat
+          if (existing?.messages.some((m) => m.isStreaming)) continue
+          if (!existing || cc.updatedAt > existing.updatedAt) {
+            merged.set(cc.id, cc)
+          }
+        }
+        return Array.from(merged.values()).sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+          return b.updatedAt - a.updatedAt
+        })
+      })
+    }
+
+    // Initial vault load & cached CryptoKey restore
     Promise.all([fetchEncryptedVaultBlob(uid), loadDeviceVaultHandle(uid)])
       .then(async ([blob, cachedHandle]) => {
-        setRemoteVaultMeta(blob)
-        if (!cachedHandle) return
-        if (!blob) {
+        if (cachedHandle) {
           setVaultHandle(cachedHandle)
-          lastSyncedVaultFpRef.current = getVaultFingerprint(
-            keyProfilesRef.current,
-            searchConfigRef.current,
-          )
-          return
+          vaultHandleRef.current = cachedHandle
         }
-        if (blob.salt === cachedHandle.salt) {
-          try {
-            const decrypted = await unlockEncryptedVaultWithHandle(blob, cachedHandle)
-            setVaultHandle(cachedHandle)
-            const nextSearch = decrypted.searchConfig
-              ? { ...DEFAULT_SEARCH_CONFIG, ...decrypted.searchConfig }
-              : searchConfigRef.current
-            if (decrypted.searchConfig) {
-              setSearchConfig(nextSearch)
-            }
-            setKeyProfiles((prev) => {
-              const merged = new Map<string, ApiKeyProfile>()
-              for (const k of prev) merged.set(k.id, k)
-              for (const k of decrypted.profiles) merged.set(k.id, k)
-              const next = Array.from(merged.values())
-              lastSyncedVaultFpRef.current = getVaultFingerprint(next, nextSearch)
-              return next
-            })
-          } catch {
-            await clearDeviceVaultHandle(uid)
-          }
-        } else {
-          // Passphrase was rotated on another device — clear stale handle
-          await clearDeviceVaultHandle(uid)
-        }
+        await syncVaultBlob(blob, cachedHandle)
       })
       .catch(() => {})
+      .finally(() => {
+        initialVaultLoadDoneRef.current = true
+      })
 
     fetchCloudSettings(uid)
       .then((remoteSettings) => {
@@ -320,56 +438,11 @@ export function App() {
       })
       .catch(() => {})
 
-    const unsubscribe = subscribeToCloudConversations(
+    // Real-time chat sync
+    const unsubChats = subscribeToCloudConversations(
       uid,
       ({ conversations: cloudChats, removedIds, fromCache }) => {
-        const cloudIds = new Set(cloudChats.map((c) => c.id))
-        const deletedIds = new Set<string>(removedIds)
-
-        // Authoritative server snapshot: any chat previously synced that is no longer
-        // present on the server was deleted on another device — remove it locally!
-        if (!fromCache) {
-          initialCloudLoadDoneRef.current = true
-          for (const knownId of knownSyncedIdsRef.current) {
-            if (!cloudIds.has(knownId)) {
-              deletedIds.add(knownId)
-            }
-          }
-        }
-
-        if (deletedIds.size > 0) {
-          for (const delId of deletedIds) {
-            lastPushedMapRef.current.delete(delId)
-            knownSyncedIdsRef.current.delete(delId)
-          }
-          setActiveChatId((curr) => (curr && deletedIds.has(curr) ? null : curr))
-        }
-
-        for (const cc of cloudChats) {
-          lastPushedMapRef.current.set(cc.id, cc.updatedAt)
-          knownSyncedIdsRef.current.add(cc.id)
-        }
-        saveSyncedChatIds(uid, knownSyncedIdsRef.current)
-
-        setConversations((localChats) => {
-          const merged = new Map<string, Conversation>()
-          for (const lc of localChats) {
-            if (deletedIds.has(lc.id)) continue
-            merged.set(lc.id, lc)
-          }
-          for (const cc of cloudChats) {
-            const existing = merged.get(cc.id)
-            // Don't overwrite an actively streaming local chat
-            if (existing?.messages.some((m) => m.isStreaming)) continue
-            if (!existing || cc.updatedAt > existing.updatedAt) {
-              merged.set(cc.id, cc)
-            }
-          }
-          return Array.from(merged.values()).sort((a, b) => {
-            if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
-            return b.updatedAt - a.updatedAt
-          })
-        })
+        applyCloudChatsSnapshot(cloudChats, removedIds, fromCache)
         setSyncStatus('synced')
         setSyncError(null)
       },
@@ -379,8 +452,90 @@ export function App() {
       },
     )
 
-    return () => unsubscribe()
-  }, [cloudUser])
+    // Real-time encrypted API key vault sync (adds, deletes, pins, ordering, search keys)
+    const unsubVault = subscribeToEncryptedVault(uid, (blob, fromCache) => {
+      if (fromCache && !initialVaultLoadDoneRef.current) return
+      void syncVaultBlob(blob)
+    })
+
+    // Periodic background pull/push every 60s + on tab focus / reconnect (for mobile wake-up)
+    const runBackgroundSync = async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return
+      try {
+        // 1. Refresh authoritative cloud chats (prunes deletions missed while asleep)
+        if (!isGeneratingRef.current) {
+          const cloudChats = await fetchAllCloudConversations(uid)
+          applyCloudChatsSnapshot(cloudChats, [], false)
+
+          // Push any local non-streaming chats modified offline
+          const pendingChats = conversationsRef.current.filter((conv) => {
+            if (conv.messages.length === 0) return false
+            if (conv.messages.some((m) => m.isStreaming)) return false
+            const lastPushed = lastPushedMapRef.current.get(conv.id)
+            return !lastPushed || conv.updatedAt > lastPushed
+          })
+          if (pendingChats.length > 0) {
+            await Promise.all(
+              pendingChats.map(async (conv) => {
+                await pushConversationToCloud(uid, conv)
+                lastPushedMapRef.current.set(conv.id, conv.updatedAt)
+                knownSyncedIdsRef.current.add(conv.id)
+              }),
+            )
+            saveSyncedChatIds(uid, knownSyncedIdsRef.current)
+          }
+          setSyncStatus('synced')
+          setSyncError(null)
+        }
+
+        // 2. Refresh encrypted API key vault (pulls remote edits/deletions/reordering)
+        const handle = vaultHandleRef.current
+        if (handle && initialVaultLoadDoneRef.current) {
+          const latestBlob = await fetchEncryptedVaultBlob(uid)
+          if (latestBlob && latestBlob.ciphertext !== lastAppliedVaultCipherRef.current) {
+            await syncVaultBlob(latestBlob, handle)
+          } else {
+            const fp = getVaultFingerprint(keyProfilesRef.current, searchConfigRef.current)
+            if (lastSyncedVaultFpRef.current !== fp) {
+              setVaultSyncing(true)
+              const uploaded = await saveEncryptedVaultWithHandle(
+                uid,
+                keyProfilesRef.current,
+                handle,
+                searchConfigRef.current,
+              )
+              lastSyncedVaultFpRef.current = fp
+              lastAppliedVaultCipherRef.current = uploaded.ciphertext
+              setRemoteVaultMeta(uploaded)
+              setVaultSyncing(false)
+            }
+          }
+        }
+      } catch {
+        setVaultSyncing(false)
+      }
+    }
+
+    const intervalId = window.setInterval(() => {
+      void runBackgroundSync()
+    }, 60_000)
+
+    const onVisibilityOrOnline = () => {
+      if (document.visibilityState === 'visible') {
+        void runBackgroundSync()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityOrOnline)
+    window.addEventListener('online', onVisibilityOrOnline)
+
+    return () => {
+      unsubChats()
+      unsubVault()
+      window.clearInterval(intervalId)
+      document.removeEventListener('visibilitychange', onVisibilityOrOnline)
+      window.removeEventListener('online', onVisibilityOrOnline)
+    }
+  }, [cloudUser, applyCloudVaultContent])
 
   // Debounced auto-push of changed non-streaming conversations to Firestore
   useEffect(() => {
@@ -419,9 +574,9 @@ export function App() {
     return () => window.clearTimeout(timer)
   }, [conversations, cloudUser, isGenerating])
 
-  // Auto-encrypt & push API key + Tavily/Exa search key edits to Firestore once vault is unlocked
+  // Auto-encrypt & push API key + Tavily/Exa search key edits (adds, deletes, pins, order) to Firestore
   useEffect(() => {
-    if (!cloudUser || !vaultHandle) return
+    if (!cloudUser || !vaultHandle || !initialVaultLoadDoneRef.current) return
     const fp = getVaultFingerprint(keyProfiles, searchConfig)
     if (lastSyncedVaultFpRef.current === fp) return
 
@@ -431,6 +586,7 @@ export function App() {
       saveEncryptedVaultWithHandle(uid, keyProfiles, vaultHandle, searchConfig)
         .then((blob) => {
           lastSyncedVaultFpRef.current = fp
+          lastAppliedVaultCipherRef.current = blob.ciphertext
           setRemoteVaultMeta(blob)
         })
         .catch(() => {})
@@ -543,6 +699,71 @@ export function App() {
     [keyProfiles, activeKey, resolvedModel, activeConversation, updateConversation, showToast],
   )
 
+  const handleSwitchGradioSpace = useCallback(
+    (keyId: string, preset: GradioSpacePreset) => {
+      const target = keyProfiles.find((k) => k.id === keyId)
+      if (!target || target.providerId !== 'gradio') return
+      setKeyProfiles((prev) =>
+        prev.map((k) =>
+          k.id === keyId
+            ? {
+                ...k,
+                label: preset.label,
+                baseUrl: preset.space,
+                defaultModel: preset.endpoint,
+                lastStatus: 'untested',
+                lastError: undefined,
+              }
+            : k,
+        ),
+      )
+      setActiveKeyId(keyId)
+      setActiveModel(preset.endpoint)
+      if (activeConversation) {
+        updateConversation(activeConversation.id, (c) => ({
+          ...c,
+          activeKeyProfileId: keyId,
+          activeModel: preset.endpoint,
+        }))
+      }
+      const modeNames: Record<GradioSpaceCategory, string> = {
+        chat: 'Chat',
+        image: 'Image',
+        video: 'Video',
+        tts: 'TTS',
+      }
+      showToast(`Switched to ${preset.label} (${modeNames[preset.category]})`)
+    },
+    [keyProfiles, activeConversation, updateConversation, showToast],
+  )
+
+  const handleSwitchGradioCategory = useCallback(
+    (category: GradioSpaceCategory) => {
+      if (!activeKey || activeKey.providerId !== 'gradio') return
+      const currentCategory = detectGradioSpaceCategory(activeKey.baseUrl, resolvedModel)
+      if (currentCategory === category) return
+
+      // Prefer another saved enabled Gradio profile in that category if one exists
+      const savedInCategory = enabledKeys.find(
+        (k) =>
+          k.providerId === 'gradio' &&
+          k.id !== activeKey.id &&
+          detectGradioSpaceCategory(k.baseUrl, k.defaultModel) === category,
+      )
+      if (savedInCategory) {
+        handleSelectKeyAndModel(savedInCategory.id, savedInCategory.defaultModel)
+        return
+      }
+
+      // Otherwise switch the active Gradio profile to the top curated Space for this mode
+      const preset = getGradioFallbackPresets(category, [])[0]
+      if (preset) {
+        handleSwitchGradioSpace(activeKey.id, preset)
+      }
+    },
+    [activeKey, resolvedModel, enabledKeys, handleSelectKeyAndModel, handleSwitchGradioSpace],
+  )
+
   const handleSaveKey = useCallback(
     (profile: ApiKeyProfile) => {
       setKeyProfiles((prev) => {
@@ -576,6 +797,25 @@ export function App() {
 
   const handleTogglePinKey = useCallback((id: string) => {
     setKeyProfiles((prev) => prev.map((k) => (k.id === id ? { ...k, pinned: !k.pinned } : k)))
+  }, [])
+
+  const handleMoveKey = useCallback((id: string, direction: 'up' | 'down') => {
+    setKeyProfiles((prev) => {
+      // Keep pinned keys grouped at the top and reorder within the same group
+      const pinned = prev.filter((k) => k.pinned)
+      const unpinned = prev.filter((k) => !k.pinned)
+      const moveInList = (list: ApiKeyProfile[]): ApiKeyProfile[] => {
+        const idx = list.findIndex((k) => k.id === id)
+        if (idx === -1) return list
+        const swapIdx = direction === 'up' ? idx - 1 : idx + 1
+        if (swapIdx < 0 || swapIdx >= list.length) return list
+        const next = [...list]
+        const [item] = next.splice(idx, 1)
+        next.splice(swapIdx, 0, item)
+        return next
+      }
+      return [...moveInList(pinned), ...moveInList(unpinned)]
+    })
   }, [])
 
   const handleSyncModels = useCallback(
@@ -1176,7 +1416,10 @@ export function App() {
       )
       setRemoteVaultMeta(blob)
       setVaultHandle(handle)
+      vaultHandleRef.current = handle
       lastSyncedVaultFpRef.current = getVaultFingerprint(keyProfiles, searchConfig)
+      lastAppliedVaultCipherRef.current = blob.ciphertext
+      initialVaultLoadDoneRef.current = true
       if (rememberOnDevice) {
         await saveDeviceVaultHandle(cloudUser.uid, handle)
       } else {
@@ -1193,34 +1436,18 @@ export function App() {
       const blob = remoteVaultMeta ?? (await fetchEncryptedVaultBlob(cloudUser.uid))
       if (!blob) throw new Error('No cloud vault found.')
       const { content, handle } = await unlockEncryptedVault(blob, passphrase)
-      const decrypted = content.profiles
-      const nextSearch = content.searchConfig
-        ? { ...DEFAULT_SEARCH_CONFIG, ...content.searchConfig }
-        : searchConfigRef.current
-      if (content.searchConfig) {
-        setSearchConfig(nextSearch)
-      }
       setVaultHandle(handle)
+      vaultHandleRef.current = handle
       if (rememberOnDevice) {
         await saveDeviceVaultHandle(cloudUser.uid, handle)
       } else {
         await clearDeviceVaultHandle(cloudUser.uid)
       }
-      setKeyProfiles((prev) => {
-        const merged = new Map<string, ApiKeyProfile>()
-        for (const k of prev) merged.set(k.id, k)
-        for (const k of decrypted) merged.set(k.id, k)
-        const next = Array.from(merged.values())
-        lastSyncedVaultFpRef.current = getVaultFingerprint(next, nextSearch)
-        return next
-      })
-      if (!activeKeyId && decrypted[0]) {
-        setActiveKeyId(decrypted[0].id)
-        setActiveModel(decrypted[0].defaultModel)
-      }
-      showToast(`Unlocked ${decrypted.length} API key(s) — auto-sync enabled!`)
+      const synced = applyCloudVaultContent(content, blob.ciphertext)
+      initialVaultLoadDoneRef.current = true
+      showToast(`Synced ${synced.length} API key(s) — exact list, order & auto-sync active!`)
     },
-    [cloudUser, remoteVaultMeta, activeKeyId, showToast],
+    [cloudUser, remoteVaultMeta, applyCloudVaultContent, showToast],
   )
 
   const handleLockVault = useCallback(async () => {
@@ -1229,6 +1456,7 @@ export function App() {
     }
     setVaultHandle(null)
     lastSyncedVaultFpRef.current = null
+    lastAppliedVaultCipherRef.current = null
     showToast('Vault locked on this device')
   }, [cloudUser, showToast])
 
@@ -1342,8 +1570,9 @@ export function App() {
 
       {/* Main chat pane */}
       <main className="relative flex min-w-0 flex-1 flex-col">
-        {/* Top bar */}
-        <header className="relative z-20 flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--ux-border)] bg-[var(--ux-bg)]/85 px-2.5 sm:px-4 pt-[env(safe-area-inset-top)] backdrop-blur-md">
+        {/* Top bar (blur sits on child layer so fixed mobile popovers stay viewport-anchored) */}
+        <header className="relative z-20 flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--ux-border)] px-2.5 sm:px-4 pt-[env(safe-area-inset-top)]">
+          <div className="pointer-events-none absolute inset-0 -z-10 bg-[var(--ux-bg)]/88 backdrop-blur-md" />
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
@@ -1366,8 +1595,10 @@ export function App() {
               activeModel={resolvedModel}
               hasMessages={Boolean(activeConversation?.messages.length)}
               onSelect={handleSelectKeyAndModel}
+              onSwitchGradioSpace={handleSwitchGradioSpace}
               onSyncModels={handleSyncModels}
               onTogglePinKey={handleTogglePinKey}
+              onMoveKey={handleMoveKey}
               onOpenKeyVault={() => {
                 setKeyVaultPreselect(undefined)
                 setKeyVaultOpen(true)
@@ -1464,6 +1695,10 @@ export function App() {
           isGenerating={isGenerating}
           hasMessages={Boolean(activeConversation?.messages.length)}
           onSend={handleSend}
+          onSelectModel={handleSelectKeyAndModel}
+          onSwitchGradioSpace={handleSwitchGradioSpace}
+          onSwitchGradioCategory={handleSwitchGradioCategory}
+          onSyncModels={handleSyncModels}
           onToggleWebSearch={() => {
             setWebSearchEnabled((prev) => {
               const next = !prev
@@ -1515,6 +1750,7 @@ export function App() {
         onDeleteKey={handleDeleteKey}
         onToggleKey={handleToggleKey}
         onTogglePinKey={handleTogglePinKey}
+        onMoveKey={handleMoveKey}
         onSetActiveKey={(id) => {
           const target = keyProfiles.find((k) => k.id === id)
           if (target) {

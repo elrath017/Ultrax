@@ -2,6 +2,8 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Eye,
   EyeOff,
@@ -36,6 +38,7 @@ interface KeyVaultModalProps {
   onDeleteKey: (id: string) => void
   onToggleKey: (id: string) => void
   onTogglePinKey: (id: string) => void
+  onMoveKey: (id: string, direction: 'up' | 'down') => void
   onSetActiveKey: (id: string) => void
 }
 
@@ -75,6 +78,7 @@ export function KeyVaultModal({
   onDeleteKey,
   onToggleKey,
   onTogglePinKey,
+  onMoveKey,
   onSetActiveKey,
 }: KeyVaultModalProps) {
   const [view, setView] = useState<'list' | 'form'>('list')
@@ -279,7 +283,7 @@ export function KeyVaultModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5">
           {view === 'list' ? (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -333,12 +337,19 @@ export function KeyVaultModal({
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  {[...keyProfiles]
-                    .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
-                    .map((profile) => {
+                  {(() => {
+                    const ordered = [...keyProfiles].sort(
+                      (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)),
+                    )
+                    return ordered.map((profile, idx) => {
                     const preset = getProviderPreset(profile.providerId)
                     const isActive = profile.id === activeKeyId
                     const testResult = testMessages[profile.id]
+                    const canMoveUp =
+                      idx > 0 && Boolean(ordered[idx - 1].pinned) === Boolean(profile.pinned)
+                    const canMoveDown =
+                      idx < ordered.length - 1 &&
+                      Boolean(ordered[idx + 1].pinned) === Boolean(profile.pinned)
 
                     return (
                       <div
@@ -416,6 +427,28 @@ export function KeyVaultModal({
                             >
                               {profile.enabled ? 'On' : 'Off'}
                             </button>
+                            <div className="inline-flex items-center rounded-lg border border-[var(--ux-border)] bg-[var(--ux-surface)] overflow-hidden">
+                              <button
+                                type="button"
+                                onClick={() => onMoveKey(profile.id, 'up')}
+                                disabled={!canMoveUp}
+                                className="p-1.5 text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                                title="Move up"
+                                aria-label={`Move ${profile.label} up`}
+                              >
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onMoveKey(profile.id, 'down')}
+                                disabled={!canMoveDown}
+                                className="p-1.5 border-l border-[var(--ux-border)] text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                                title="Move down"
+                                aria-label={`Move ${profile.label} down`}
+                              >
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                             <button
                               type="button"
                               onClick={() => onTogglePinKey(profile.id)}
@@ -465,7 +498,8 @@ export function KeyVaultModal({
                         )}
                       </div>
                     )
-                  })}
+                  })
+                  })()}
                 </div>
               )}
             </div>
@@ -786,6 +820,15 @@ export function KeyVaultModal({
                   }
                   className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] px-3.5 py-2 text-xs font-mono text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
                 />
+                {form.providerId === 'inferway' && (
+                  <p className="mt-1.5 text-[11px] leading-snug text-[var(--ux-text-muted)]">
+                    On <span className="font-mono">ultrax.web.app</span>, if Inferway blocks direct
+                    browser CORS, paste your free Cloudflare Worker URL ending in{' '}
+                    <span className="font-mono">/v1</span> here (see{' '}
+                    <span className="font-mono">cloudflare-worker/inferway-proxy.js</span>) and keep
+                    Local Proxy OFF.
+                  </p>
+                )}
               </div>
 
               {/* Local proxy toggle */}
@@ -801,8 +844,15 @@ export function KeyVaultModal({
                     Route through local dev proxy (`/api/proxy`)
                   </div>
                   <div className="text-[11px] text-[var(--ux-text-muted)]">
-                    Enable only if a provider blocks direct browser CORS requests while running Ultrax locally.
+                    Enable only while running Ultrax locally via <span className="font-mono">npm run dev</span>. Does not work on static hosting like <span className="font-mono">ultrax.web.app</span>.
                   </div>
+                  {form.useProxy &&
+                    typeof window !== 'undefined' &&
+                    !['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname) && (
+                      <div className="mt-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-300">
+                        You are on {window.location.hostname} — Local Proxy will return HTML here. Turn this OFF and use a Cloudflare Worker URL in API Base URL instead.
+                      </div>
+                    )}
                 </div>
               </label>
 

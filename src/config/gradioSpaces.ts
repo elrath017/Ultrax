@@ -42,10 +42,16 @@ export const GRADIO_SPACES: GradioSpacePreset[] = [
   { label: 'Dolphin 2.5 Mixtral 8x7B', space: 'hassanalia/dolphin-2.5-mixtral-8x7b', endpoint: '/chat', category: 'chat', hw: 'CPU', likes: 2 },
   { label: 'Midnight Miqu 70B v1.5', space: 'lienjoylife/Midnight-Miqu-70B-v1.5', endpoint: '/chat', category: 'chat', hw: 'CPU', likes: 2 },
 
-  // --- Image Generation Spaces (ZeroGPU) ---
-  { label: 'FLUX.1 [schnell]', space: 'black-forest-labs/FLUX.1-schnell', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 1200 },
-  { label: 'FLUX.1 [dev]', space: 'black-forest-labs/FLUX.1-dev', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 950 },
-  { label: 'SDXL ZeroGPU', space: 'qiuzheli/sdxl-zerogpu', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 120 },
+  // --- Image Generation Spaces (ZeroGPU, live-verified single-call endpoints) ---
+  { label: 'FLUX.1 [schnell] (Fast)', space: 'black-forest-labs/FLUX.1-schnell', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 5187 },
+  { label: 'Z-Image Turbo', space: 'Tongyi-MAI/Z-Image-Turbo', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 1950 },
+  { label: 'FLUX.2 [dev]', space: 'black-forest-labs/FLUX.2-dev', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 1219 },
+  { label: 'Qwen Image', space: 'Qwen/Qwen-Image', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 934 },
+  { label: 'FLUX.1 [dev]', space: 'black-forest-labs/FLUX.1-dev', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 9595 },
+  { label: 'FLUX.1 Merged', space: 'multimodalart/FLUX.1-merged', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 542 },
+  { label: 'SanaSprint (Fast)', space: 'Efficient-Large-Model/SanaSprint', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 421 },
+  { label: 'Kwai Kolors', space: 'Kwai-Kolors/Kolors', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 83 },
+  { label: 'SDXL ZeroGPU', space: 'qiuzheli/sdxl-zerogpu', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 0 },
 
   // --- Video Generation Spaces (ZeroGPU) ---
   { label: 'Wan2.1 Text-to-Video', space: 'Wan-AI/Wan2.1', endpoint: '/t2v_generation', category: 'video', hw: 'GPU', likes: 600 },
@@ -71,7 +77,7 @@ export function detectGradioSpaceCategory(
   const hint = `${lowerUrl} ${endpoint.toLowerCase()}`
   if (/tts|speech|kokoro|chatterbox|voice|audio/.test(hint)) return 'tts'
   if (/video|wan2|ltx-video|cogvideo|t2v/.test(hint)) return 'video'
-  if (/flux|sdxl|stable-diffusion|txt2img|image/.test(hint)) return 'image'
+  if (/flux|sdxl|stable-diffusion|txt2img|image|z-image|kolors|sanasprint|sana/.test(hint)) return 'image'
   return 'chat'
 }
 

@@ -3,14 +3,25 @@ import {
   ArrowLeftRight,
   Check,
   ChevronDown,
+  ChevronUp,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
+  MessageSquare,
   Pin,
   Plus,
   RefreshCw,
   Sparkles,
+  Video,
+  Volume2,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import {
+  detectGradioSpaceCategory,
+  GRADIO_SPACES,
+  type GradioSpaceCategory,
+  type GradioSpacePreset,
+} from '../config/gradioSpaces'
 import { getProviderPreset } from '../config/providers'
 import type { ApiKeyProfile } from '../types/chat'
 import { ProviderBadge } from './ProviderBadge'
@@ -21,8 +32,10 @@ interface ModelSwitcherProps {
   activeModel: string
   hasMessages: boolean
   onSelect: (keyId: string, model: string) => void
+  onSwitchGradioSpace?: (keyId: string, preset: GradioSpacePreset) => void
   onSyncModels: (keyId: string) => Promise<void>
   onTogglePinKey: (keyId: string) => void
+  onMoveKey?: (keyId: string, direction: 'up' | 'down') => void
   onOpenKeyVault: () => void
 }
 
@@ -32,12 +45,15 @@ export function ModelSwitcher({
   activeModel,
   hasMessages,
   onSelect,
+  onSwitchGradioSpace,
   onSyncModels,
   onTogglePinKey,
+  onMoveKey,
   onOpenKeyVault,
 }: ModelSwitcherProps) {
   const [open, setOpen] = useState(false)
   const [expandedKeyId, setExpandedKeyId] = useState<string | null>(null)
+  const [gradioTab, setGradioTab] = useState<GradioSpaceCategory>('chat')
   const [customModelInput, setCustomModelInput] = useState('')
   const [syncingKeyId, setSyncingKeyId] = useState<string | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -111,7 +127,15 @@ export function ModelSwitcher({
       </button>
 
       {open && (
-        <div className="fixed inset-x-3 top-[calc(3.5rem+env(safe-area-inset-top)+0.5rem)] z-50 sm:absolute sm:inset-x-auto sm:left-0 sm:top-[calc(100%+8px)] sm:w-[390px] max-h-[calc(100dvh-5.5rem)] flex flex-col overflow-hidden rounded-2xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface-elevated)] shadow-2xl shadow-black/40 ultrax-animate-in">
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-black/40 sm:hidden"
+            onClick={() => {
+              setOpen(false)
+              setExpandedKeyId(null)
+            }}
+          />
+          <div className="fixed inset-x-3 top-[calc(3.5rem+env(safe-area-inset-top)+0.5rem)] z-50 sm:absolute sm:inset-x-auto sm:left-0 sm:top-[calc(100%+8px)] sm:w-[390px] max-h-[calc(100dvh-5.5rem)] flex flex-col overflow-hidden rounded-2xl border border-[var(--ux-border-strong)] bg-white dark:bg-[#1d212b] shadow-2xl shadow-black/50 ultrax-animate-in">
           <div className="border-b border-[var(--ux-border)] px-3.5 py-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ux-text-muted)]">
@@ -138,10 +162,16 @@ export function ModelSwitcher({
                 </p>
               </div>
             ) : (
-              enabledKeys.map((keyProfile) => {
+              enabledKeys.map((keyProfile, keyIdx) => {
                 const preset = getProviderPreset(keyProfile.providerId)
                 const isActiveKey = activeKey?.id === keyProfile.id
                 const isDropdownOpen = expandedKeyId === keyProfile.id
+                const canMoveUp =
+                  keyIdx > 0 &&
+                  Boolean(enabledKeys[keyIdx - 1].pinned) === Boolean(keyProfile.pinned)
+                const canMoveDown =
+                  keyIdx < enabledKeys.length - 1 &&
+                  Boolean(enabledKeys[keyIdx + 1].pinned) === Boolean(keyProfile.pinned)
                 const modelIds = Array.from(
                   new Set([
                     keyProfile.defaultModel,
@@ -152,6 +182,22 @@ export function ModelSwitcher({
 
                 const currentKeyModel = isActiveKey ? displayModel : keyProfile.defaultModel
                 const currentModelMeta = preset.models.find((m) => m.id === currentKeyModel)
+                const isGradio = keyProfile.providerId === 'gradio'
+                const keyGradioCat = isGradio
+                  ? detectGradioSpaceCategory(keyProfile.baseUrl, currentKeyModel)
+                  : 'chat'
+                const gradioModeLabels: Record<GradioSpaceCategory, string> = {
+                  chat: 'Chat',
+                  image: 'Image',
+                  video: 'Video',
+                  tts: 'TTS',
+                }
+                const gradioModeBadgeClass: Record<GradioSpaceCategory, string> = {
+                  chat: 'bg-sky-500/15 text-sky-400',
+                  image: 'bg-fuchsia-500/15 text-fuchsia-400',
+                  video: 'bg-amber-500/15 text-amber-400',
+                  tts: 'bg-emerald-500/15 text-emerald-400',
+                }
 
                 return (
                   <div
@@ -176,31 +222,61 @@ export function ModelSwitcher({
                       >
                         <ProviderBadge providerId={keyProfile.providerId} size="sm" />
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
                             {keyProfile.pinned && (
                               <Pin className="h-2.5 w-2.5 text-indigo-400 fill-indigo-400 shrink-0" />
                             )}
                             <span className="truncate text-xs font-semibold text-[var(--ux-text)]">
                               {keyProfile.label}
                             </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1 text-[10px] text-[var(--ux-text-muted)] mt-0.5">
+                            <span className="truncate">{preset.shortName}</span>
                             {keyProfile.providerId === 'gradio' && (
-                              <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-400 shrink-0">
+                              <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[8.5px] font-semibold uppercase text-amber-400 shrink-0">
                                 3rd-party
                               </span>
                             )}
                             {isActiveKey && (
-                              <span className="rounded-full bg-indigo-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-indigo-400 shrink-0">
+                              <span className="rounded-full bg-indigo-500/20 px-1.5 py-0.5 text-[8.5px] font-semibold uppercase text-indigo-400 shrink-0">
                                 Active
                               </span>
                             )}
                           </div>
-                          <div className="truncate text-[10px] text-[var(--ux-text-muted)]">
-                            {preset.name}
-                          </div>
                         </div>
                       </button>
 
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {onMoveKey && enabledKeys.length > 1 && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                onMoveKey(keyProfile.id, 'up')
+                              }}
+                              disabled={!canMoveUp}
+                              className="rounded-md p-1 text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
+                              title="Move up"
+                              aria-label={`Move ${keyProfile.label} up`}
+                            >
+                              <ChevronUp className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                onMoveKey(keyProfile.id, 'down')
+                              }}
+                              disabled={!canMoveDown}
+                              className="rounded-md p-1 text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
+                              title="Move down"
+                              aria-label={`Move ${keyProfile.label} down`}
+                            >
+                              <ChevronDown className="h-3 w-3" />
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -250,32 +326,44 @@ export function ModelSwitcher({
                       </div>
                     </div>
 
-                    {/* Compact model dropdown trigger */}
+                    {/* Compact model / Gradio Space dropdown trigger */}
                     <div className="relative">
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          if (isGradio && expandedKeyId !== keyProfile.id) {
+                            setGradioTab(keyGradioCat)
+                          }
                           setExpandedKeyId((prev) =>
                             prev === keyProfile.id ? null : keyProfile.id,
                           )
-                        }
+                        }}
                         className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-left text-xs transition hover:border-indigo-500/40 cursor-pointer"
                       >
                         <div className="min-w-0 flex-1 flex items-center gap-2">
                           <span className="truncate font-mono text-[11px] text-[var(--ux-text)]">
-                            {currentModelMeta?.label || currentKeyModel}
+                            {isGradio
+                              ? keyProfile.baseUrl.split('/').pop() || currentKeyModel
+                              : currentModelMeta?.label || currentKeyModel}
                           </span>
                           <span className="text-[10px] text-[var(--ux-text-muted)] shrink-0">
-                            ({modelIds.length})
+                            ({isGradio ? GRADIO_SPACES.length : modelIds.length})
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {isGradio && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${gradioModeBadgeClass[keyGradioCat]}`}
+                            >
+                              {gradioModeLabels[keyGradioCat]}
+                            </span>
+                          )}
                           {currentModelMeta?.image && (
                             <span className="rounded bg-fuchsia-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-fuchsia-400">
                               Image
                             </span>
                           )}
-                          {currentModelMeta?.free && (
+                          {!isGradio && currentModelMeta?.free && (
                             <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-emerald-400">
                               Free
                             </span>
@@ -288,8 +376,88 @@ export function ModelSwitcher({
                         </div>
                       </button>
 
-                      {/* Expandable list of models for this key only */}
-                      {isDropdownOpen && (
+                      {/* Expandable list of models or categorized HF Gradio Spaces */}
+                      {isDropdownOpen && isGradio && onSwitchGradioSpace && (
+                        <div className="mt-1.5 rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] p-1.5 space-y-1.5">
+                          <div className="grid grid-cols-4 gap-1">
+                            {(
+                              [
+                                { id: 'chat', label: 'Chat', icon: MessageSquare },
+                                { id: 'image', label: 'Image', icon: ImageIcon },
+                                { id: 'video', label: 'Video', icon: Video },
+                                { id: 'tts', label: 'TTS', icon: Volume2 },
+                              ] as const
+                            ).map(({ id, label, icon: Icon }) => {
+                              const count = GRADIO_SPACES.filter((s) => s.category === id).length
+                              const tabActive = gradioTab === id
+                              return (
+                                <button
+                                  key={id}
+                                  type="button"
+                                  onClick={() => setGradioTab(id)}
+                                  className={`flex flex-col items-center justify-center rounded-md py-1 text-[10px] font-semibold transition cursor-pointer ${
+                                    tabActive
+                                      ? 'bg-amber-500 text-slate-950'
+                                      : 'bg-[var(--ux-surface)] text-[var(--ux-text-secondary)] hover:bg-[var(--ux-surface-hover)]'
+                                  }`}
+                                >
+                                  <span className="inline-flex items-center gap-1">
+                                    <Icon className="h-2.5 w-2.5" />
+                                    {label}
+                                  </span>
+                                  <span className={`text-[9px] ${tabActive ? 'opacity-75' : 'text-[var(--ux-text-muted)]'}`}>
+                                    {count}
+                                  </span>
+                                </button>
+                              )
+                            })}
+                          </div>
+                          <div className="max-h-[190px] overflow-y-auto space-y-0.5 pr-0.5">
+                            {GRADIO_SPACES.filter((s) => s.category === gradioTab).map((space) => {
+                              const isSelected =
+                                keyProfile.baseUrl.trim().toLowerCase() ===
+                                space.space.toLowerCase()
+                              return (
+                                <button
+                                  key={space.space}
+                                  type="button"
+                                  onClick={() => {
+                                    onSwitchGradioSpace(keyProfile.id, space)
+                                    setExpandedKeyId(null)
+                                    setOpen(false)
+                                  }}
+                                  className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-amber-500/20 text-[var(--ux-text)] font-medium'
+                                      : 'text-[var(--ux-text-secondary)] hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)]'
+                                  }`}
+                                >
+                                  <div className="min-w-0 flex-1 pr-2">
+                                    <div className="truncate text-[11px]">{space.label}</div>
+                                    <div className="truncate font-mono text-[9.5px] text-[var(--ux-text-muted)]">
+                                      {space.space}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <span
+                                      className={`rounded px-1 py-0.5 text-[9px] font-semibold uppercase ${
+                                        space.hw === 'GPU'
+                                          ? 'bg-indigo-500/15 text-indigo-400'
+                                          : 'bg-slate-500/15 text-slate-400'
+                                      }`}
+                                    >
+                                      {space.hw}
+                                    </span>
+                                    {isSelected && <Check className="h-3 w-3 text-amber-400" />}
+                                  </div>
+                                </button>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {isDropdownOpen && (!isGradio || !onSwitchGradioSpace) && (
                         <div className="mt-1.5 max-h-[190px] overflow-y-auto rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] p-1 space-y-0.5">
                           {modelIds.map((modelId) => {
                             const presetMeta = preset.models.find((m) => m.id === modelId)
@@ -393,7 +561,8 @@ export function ModelSwitcher({
               Manage / Add Free API Keys
             </button>
           </div>
-        </div>
+          </div>
+        </>
       )}
     </div>
   )

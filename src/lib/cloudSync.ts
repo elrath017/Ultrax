@@ -295,6 +295,34 @@ export async function fetchEncryptedVaultBlob(
 }
 
 /**
+ * Subscribes in real time to encrypted vault changes from other devices
+ * (adds, deletes, edits, pins, reordering, and search key updates).
+ */
+export function subscribeToEncryptedVault(
+  userId: string,
+  onUpdate: (blob: EncryptedVaultBlob | null, fromCache: boolean) => void,
+  onError?: (err: Error) => void,
+): Unsubscribe {
+  const db = getFirebaseDb()
+  if (!db) return () => {}
+
+  const ref = doc(db, 'users', userId, 'vault', 'apiKeys')
+  return onSnapshot(
+    ref,
+    { includeMetadataChanges: false },
+    (snap) => {
+      onUpdate(
+        snap.exists() ? (snap.data() as EncryptedVaultBlob) : null,
+        snap.metadata.fromCache,
+      )
+    },
+    (error) => {
+      onError?.(error)
+    },
+  )
+}
+
+/**
  * Decrypts the remote encrypted vault using the user's passphrase in the browser.
  * Supports both legacy v1 array vaults and v2 vaults containing search keys.
  */
