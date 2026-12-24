@@ -1,4 +1,5 @@
 import {
+  Check,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -6,6 +7,7 @@ import {
   EyeOff,
   Globe,
   Loader2,
+  Palette,
   Settings,
   ShieldOff,
   Trash2,
@@ -13,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import { useRef, useState, type ChangeEvent } from 'react'
+import { getThemePreset, THEME_PRESETS } from '../config/themes'
 import { testDecision2Api } from '../lib/decisionClient'
 import { performExaSearch, performTavilySearch } from '../lib/webSearch'
 import type {
@@ -96,7 +99,7 @@ export function SettingsModal({
       <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] shadow-2xl ultrax-animate-in">
         <div className="flex items-center justify-between border-b border-[var(--ux-border)] px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-red-600/15 text-red-400">
               <Settings className="h-4.5 w-4.5" />
             </div>
             <div>
@@ -116,6 +119,79 @@ export function SettingsModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {/* Appearance & Themes */}
+          <div className="space-y-3">
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--ux-text-muted)]">
+              <Palette className="h-3.5 w-3.5 text-red-400" />
+              Appearance &amp; Themes
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {THEME_PRESETS.map((preset) => {
+                const activeTheme = getThemePreset(settings.themeId, settings.theme)
+                const isSelected = activeTheme.id === preset.id
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        ...settings,
+                        theme: preset.mode,
+                        themeId: preset.id,
+                      })
+                    }
+                    className={`group flex flex-col overflow-hidden rounded-2xl border text-left transition cursor-pointer ${
+                      isSelected
+                        ? 'border-red-500 ring-1 ring-red-500/40 bg-red-600/10'
+                        : 'border-[var(--ux-border)] bg-[var(--ux-bg)]/45 hover:border-[var(--ux-border-strong)]'
+                    }`}
+                  >
+                    <div
+                      className="relative h-12 w-full border-b border-white/10"
+                      style={{
+                        backgroundColor: preset.previewBg,
+                        backgroundImage: `radial-gradient(ellipse 90% 90% at 50% 45%, ${preset.previewGlow} 0%, transparent 75%)`,
+                      }}
+                    >
+                      <span
+                        className="absolute bottom-2 left-2.5 h-2 w-8 rounded-full"
+                        style={{
+                          background: `linear-gradient(90deg, ${preset.previewAccent}, ${preset.previewAccent2})`,
+                        }}
+                      />
+                      <span
+                        className="absolute top-2 right-2 rounded px-1 py-0.5 text-[8px] font-semibold uppercase"
+                        style={{
+                          backgroundColor:
+                            preset.mode === 'dark' ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.08)',
+                          color: preset.mode === 'dark' ? '#e2e8f0' : '#334155',
+                        }}
+                      >
+                        {preset.mode}
+                      </span>
+                      {isSelected && (
+                        <span
+                          className="absolute bottom-1.5 right-2 flex h-4 w-4 items-center justify-center rounded-full text-white shadow-xs"
+                          style={{ backgroundColor: preset.previewAccent }}
+                        >
+                          <Check className="h-2.5 w-2.5 stroke-[3]" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="px-2.5 py-2">
+                      <div className="truncate text-[11px] font-semibold text-[var(--ux-text)]">
+                        {preset.name}
+                      </div>
+                      <div className="truncate text-[9.5px] text-[var(--ux-text-muted)]">
+                        {preset.description}
+                      </div>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
           {/* Generation */}
           <div className="space-y-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ux-text-muted)]">
@@ -126,7 +202,7 @@ export function SettingsModal({
               <div>
                 <div className="mb-1 flex items-center justify-between text-xs">
                   <span className="font-medium text-[var(--ux-text)]">Temperature</span>
-                  <span className="font-mono text-indigo-400">{settings.temperature.toFixed(1)}</span>
+                  <span className="font-mono text-red-400">{settings.temperature.toFixed(1)}</span>
                 </div>
                 <input
                   type="range"
@@ -135,7 +211,7 @@ export function SettingsModal({
                   step={0.1}
                   value={settings.temperature}
                   onChange={(e) => onChange({ ...settings, temperature: Number(e.target.value) })}
-                  className="w-full accent-indigo-500"
+                  className="w-full accent-red-600"
                 />
               </div>
 
@@ -155,7 +231,7 @@ export function SettingsModal({
                         maxContextMessages: Math.max(6, Math.min(200, Number(e.target.value) || 40)),
                       })
                     }
-                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-xs text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-xs text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -173,7 +249,7 @@ export function SettingsModal({
                         recentWindowSize: Math.max(2, Math.min(60, Number(e.target.value) || 12)),
                       })
                     }
-                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-xs text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-xs text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                   />
                 </div>
               </div>
@@ -190,7 +266,7 @@ export function SettingsModal({
                     type="checkbox"
                     checked={settings.streaming}
                     onChange={(e) => onChange({ ...settings, streaming: e.target.checked })}
-                    className="h-4 w-4 accent-indigo-500"
+                    className="h-4 w-4 accent-red-600"
                   />
                 </label>
 
@@ -209,7 +285,7 @@ export function SettingsModal({
                     onChange={(e) =>
                       onChange({ ...settings, autoFallbackOnRateLimit: e.target.checked })
                     }
-                    className="h-4 w-4 accent-indigo-500"
+                    className="h-4 w-4 accent-red-600"
                   />
                 </label>
 
@@ -228,7 +304,7 @@ export function SettingsModal({
                     onChange={(e) =>
                       onChange({ ...settings, showContextDividers: e.target.checked })
                     }
-                    className="h-4 w-4 accent-indigo-500"
+                    className="h-4 w-4 accent-red-600"
                   />
                 </label>
 
@@ -247,7 +323,7 @@ export function SettingsModal({
                     onChange={(e) =>
                       onChange({ ...settings, includeAttributionInHandoff: e.target.checked })
                     }
-                    className="h-4 w-4 accent-indigo-500"
+                    className="h-4 w-4 accent-red-600"
                   />
                 </label>
               </div>
@@ -257,7 +333,7 @@ export function SettingsModal({
           {/* Gemini Decision 2 (Smart Helpers + Global Ultimate ON/OFF) */}
           <div className="space-y-3">
             <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--ux-text-muted)]">
-              <ShieldOff className="h-3.5 w-3.5 text-indigo-400" />
+              <ShieldOff className="h-3.5 w-3.5 text-red-400" />
               Gemini Decision 2 (Smart Helpers)
             </h3>
 
@@ -279,7 +355,7 @@ export function SettingsModal({
                   onChange={(e) =>
                     onChange({ ...settings, decisionModelEnabled: e.target.checked })
                   }
-                  className="mt-0.5 h-4 w-4 accent-indigo-500 shrink-0"
+                  className="mt-0.5 h-4 w-4 accent-red-600 shrink-0"
                 />
               </label>
 
@@ -303,7 +379,7 @@ export function SettingsModal({
                     onChange={(e) =>
                       onChange({ ...settings, decisionAutoSearch: e.target.checked })
                     }
-                    className="h-4 w-4 accent-indigo-500 shrink-0"
+                    className="h-4 w-4 accent-red-600 shrink-0"
                   />
                 </label>
 
@@ -322,7 +398,7 @@ export function SettingsModal({
                     onChange={(e) =>
                       onChange({ ...settings, decisionRerankSearch: e.target.checked })
                     }
-                    className="h-4 w-4 accent-indigo-500 shrink-0"
+                    className="h-4 w-4 accent-red-600 shrink-0"
                   />
                 </label>
               </div>
@@ -339,7 +415,7 @@ export function SettingsModal({
                     href="https://aistudio.google.com/apikey"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:underline shrink-0"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-red-400 hover:underline shrink-0"
                   >
                     Get free key
                     <ExternalLink className="h-2.5 w-2.5" />
@@ -356,7 +432,7 @@ export function SettingsModal({
                       }}
                       placeholder="AIzaSy… (optional)"
                       autoComplete="off"
-                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 pr-9 text-base sm:text-xs font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 pr-9 text-base sm:text-xs font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-red-600 focus:outline-none"
                     />
                     <button
                       type="button"
@@ -442,7 +518,7 @@ export function SettingsModal({
                     setDecisionTestMsg(res)
                     setTestingDecision(false)
                   }}
-                  className="rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-medium text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-45 cursor-pointer shrink-0"
+                  className="rounded-lg border border-red-600/35 bg-red-600/10 px-2.5 py-1 text-[11px] font-medium text-red-300 hover:bg-red-600/20 disabled:opacity-45 cursor-pointer shrink-0"
                 >
                   {testingDecision ? 'Testing…' : 'Test Decision 2'}
                 </button>
@@ -482,7 +558,7 @@ export function SettingsModal({
                         provider: e.target.value as WebSearchProvider,
                       })
                     }
-                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                   >
                     <option value="auto">Auto (Tavily → Exa → Native)</option>
                     <option value="tavily">Tavily first</option>
@@ -503,7 +579,7 @@ export function SettingsModal({
                         maxResults: Number(e.target.value) || 5,
                       })
                     }
-                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                   >
                     <option value={3}>3 results (lowest tokens)</option>
                     <option value={5}>5 results (balanced)</option>
@@ -523,7 +599,7 @@ export function SettingsModal({
                         mode: e.target.value as WebSearchMode,
                       })
                     }
-                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                   >
                     <option value="quick">Quick (1 credit · auto-detects news)</option>
                     <option value="news">News (fresh journalism priority)</option>
@@ -543,7 +619,7 @@ export function SettingsModal({
                         timeRange: e.target.value as WebSearchTimeRange,
                       })
                     }
-                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                   >
                     <option value="auto">Auto (today / week for news)</option>
                     <option value="day">Past 24 hours</option>
@@ -568,7 +644,7 @@ export function SettingsModal({
                     href="https://app.tavily.com"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:text-indigo-300 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-red-400 hover:text-red-300 whitespace-nowrap shrink-0"
                   >
                     Get free key
                     <ExternalLink className="h-2.5 w-2.5" />
@@ -584,7 +660,7 @@ export function SettingsModal({
                       }
                       placeholder="tvly-..."
                       autoComplete="off"
-                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 pr-9 text-xs font-mono text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 pr-9 text-xs font-mono text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                     />
                     <button
                       type="button"
@@ -641,7 +717,7 @@ export function SettingsModal({
                     href="https://dashboard.exa.ai"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:text-indigo-300 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-red-400 hover:text-red-300 whitespace-nowrap shrink-0"
                   >
                     Get free key
                     <ExternalLink className="h-2.5 w-2.5" />
@@ -657,7 +733,7 @@ export function SettingsModal({
                       }
                       placeholder="Exa API key..."
                       autoComplete="off"
-                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 pr-9 text-xs font-mono text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 pr-9 text-xs font-mono text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                     />
                     <button
                       type="button"
@@ -720,7 +796,7 @@ export function SettingsModal({
                       href="https://dash.cloudflare.com"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-medium text-indigo-400 hover:text-indigo-300 whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1 font-medium text-red-400 hover:text-red-300 whitespace-nowrap shrink-0"
                     >
                       Cloudflare Workers
                       <ExternalLink className="h-2.5 w-2.5" />
@@ -733,7 +809,7 @@ export function SettingsModal({
                       onChangeSearchConfig({ ...searchConfig, exaProxyUrl: e.target.value })
                     }
                     placeholder="https://ultrax-exa-proxy.<your-name>.workers.dev"
-                    className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-xs font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-xs font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-red-600 focus:outline-none"
                   />
                 </div>
               </div>
@@ -770,7 +846,7 @@ export function SettingsModal({
               value={settings.globalSystemPrompt}
               onChange={(e) => onChange({ ...settings, globalSystemPrompt: e.target.value })}
               placeholder="Applied to all chats and every provider (e.g. 'Be concise and explain code clearly.')"
-              className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] p-3 text-xs text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500 focus:outline-none"
+              className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] p-3 text-xs text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-red-600 focus:outline-none"
             />
           </div>
 
@@ -785,7 +861,7 @@ export function SettingsModal({
                   type="checkbox"
                   checked={includeKeysOnExport}
                   onChange={(e) => setIncludeKeysOnExport(e.target.checked)}
-                  className="accent-indigo-500"
+                  className="accent-red-600"
                 />
                 Include API keys when exporting JSON backup (unencrypted)
               </label>
@@ -840,7 +916,7 @@ export function SettingsModal({
               </div>
 
               {importStatus && (
-                <p className="text-xs text-indigo-400">{importStatus}</p>
+                <p className="text-xs text-red-400">{importStatus}</p>
               )}
             </div>
           </div>

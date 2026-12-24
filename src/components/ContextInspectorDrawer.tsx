@@ -68,10 +68,10 @@ export function ContextInspectorDrawer({
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-xs">
       <div className="fixed inset-0" onClick={onClose} />
-      <aside className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--ux-border-strong)] bg-white dark:bg-[#171a22] shadow-2xl ultrax-animate-in">
+      <aside className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--ux-border-strong)] bg-white dark:bg-[var(--ux-surface)] shadow-2xl ultrax-animate-in">
         <div className="flex items-center justify-between border-b border-[var(--ux-border)] px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-red-600/15 text-red-400">
               <ArrowLeftRight className="h-4 w-4" />
             </div>
             <div>
@@ -103,7 +103,7 @@ export function ContextInspectorDrawer({
                 <div className="text-[10px] text-[var(--ux-text-muted)]">Turns sent</div>
               </div>
               <div className="rounded-xl border border-[var(--ux-border)] bg-[var(--ux-bg)]/60 p-3 text-center">
-                <div className="text-lg font-bold text-indigo-400">
+                <div className="text-lg font-bold text-red-400">
                   ~{formatTokenCount(payload.estimatedTokens)}
                 </div>
                 <div className="text-[10px] text-[var(--ux-text-muted)]">Est. tokens</div>
@@ -130,7 +130,7 @@ export function ContextInspectorDrawer({
                   onClick={() => onUpdateHandoffMode(mode.id)}
                   className={`w-full rounded-xl border p-3 text-left transition cursor-pointer ${
                     settings.handoffMode === mode.id
-                      ? 'border-indigo-500 bg-indigo-500/10'
+                      ? 'border-red-600 bg-red-600/10'
                       : 'border-[var(--ux-border)] bg-[var(--ux-bg)]/40 hover:border-[var(--ux-border-strong)]'
                   }`}
                 >
@@ -176,7 +176,7 @@ export function ContextInspectorDrawer({
                 value={conversation.systemPrompt}
                 onChange={(e) => onUpdateChatSystemPrompt(e.target.value)}
                 placeholder="Optional instructions carried to every AI you switch to in this chat…"
-                className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] p-3 text-xs text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] p-3 text-xs text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-red-600 focus:outline-none"
               />
             </div>
           )}
@@ -191,7 +191,7 @@ export function ContextInspectorDrawer({
                 <button
                   type="button"
                   onClick={handleGenerateDigest}
-                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/15 px-2 py-1 text-[10px] font-semibold text-indigo-400 hover:bg-indigo-500/25 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-lg bg-red-600/15 px-2 py-1 text-[10px] font-semibold text-red-400 hover:bg-red-600/25 cursor-pointer"
                 >
                   <Sparkles className="h-3 w-3" />
                   Auto-digest
@@ -202,7 +202,7 @@ export function ContextInspectorDrawer({
                 value={conversation.rollingSummary ?? ''}
                 onChange={(e) => onUpdateRollingSummary(e.target.value)}
                 placeholder="Optional pinned context summary injected when chats grow long (used in Hybrid & capped Full modes)."
-                className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] p-3 text-xs font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] p-3 text-xs font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-red-600 focus:outline-none"
               />
             </div>
           )}
@@ -233,7 +233,7 @@ export function ContextInspectorDrawer({
                   >
                     <span
                       className={`font-semibold uppercase text-[9px] tracking-wider ${
-                        m.role === 'user' ? 'text-indigo-400' : 'text-emerald-400'
+                        m.role === 'user' ? 'text-red-400' : 'text-emerald-400'
                       }`}
                     >
                       {m.role}

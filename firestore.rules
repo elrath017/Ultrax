@@ -13,6 +13,7 @@ rules_version = '2';
 // Fields:
 //   - settings: map (required, strict AppSettings schema)
 //       - theme: string (optional, 'dark' | 'light')
+//       - themeId: string (optional, 'crimson' | 'midnight' | 'emerald' | 'ocean' | 'amber' | 'amethyst' | 'obsidian' | 'cyberpunk' | 'teal' | 'sunset' | 'sakura' | 'norddark' | 'light' | 'nord')
 //       - handoffMode: string (optional, 'full' | 'hybrid' | 'recent')
 //       - maxContextMessages: number (optional, 1..500)
 //       - recentWindowSize: number (optional, 1..200)
@@ -44,6 +45,7 @@ rules_version = '2';
 //   - activeKeyProfileId: string (optional, <= 128 chars)
 //   - activeModel: string (optional, <= 200 chars)
 //   - uncensored: bool (optional)
+//   - archived: bool (optional)
 //
 // Collection: users/{userId}/vault/{vaultId}
 // Document ID: strictly 'apiKeys' (all other vaultIds are denied)
@@ -149,6 +151,7 @@ service cloud.firestore {
       return s is map &&
         s.keys().hasOnly([
           'theme',
+          'themeId',
           'handoffMode',
           'maxContextMessages',
           'recentWindowSize',
@@ -164,6 +167,7 @@ service cloud.firestore {
           'decisionRerankSearch'
         ]) &&
         (!('theme' in s) || (s.theme is string && s.theme in ['dark', 'light'])) &&
+        (!('themeId' in s) || (s.themeId is string && s.themeId in ['crimson', 'midnight', 'emerald', 'ocean', 'amber', 'amethyst', 'obsidian', 'cyberpunk', 'teal', 'sunset', 'sakura', 'norddark', 'light', 'nord'])) &&
         (!('handoffMode' in s) || (s.handoffMode is string && s.handoffMode in ['full', 'hybrid', 'recent'])) &&
         (!('maxContextMessages' in s) || (s.maxContextMessages is number && s.maxContextMessages >= 1 && s.maxContextMessages <= 500)) &&
         (!('recentWindowSize' in s) || (s.recentWindowSize is number && s.recentWindowSize >= 1 && s.recentWindowSize <= 200)) &&
@@ -211,7 +215,8 @@ service cloud.firestore {
           'rollingSummary',
           'activeKeyProfileId',
           'activeModel',
-          'uncensored'
+          'uncensored',
+          'archived'
         ]) &&
         hasRequiredFields(data, [
           'id',
@@ -237,7 +242,8 @@ service cloud.firestore {
         isValidOptionalString(data, 'rollingSummary', 0, 20000) &&
         isValidOptionalString(data, 'activeKeyProfileId', 0, 128) &&
         isValidOptionalString(data, 'activeModel', 0, 200) &&
-        (!('uncensored' in data) || data.uncensored is bool);
+        (!('uncensored' in data) || data.uncensored is bool) &&
+        (!('archived' in data) || data.archived is bool);
     }
 
     // Validate users/{userId}/vault/apiKeys encrypted blob document

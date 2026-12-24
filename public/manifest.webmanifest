@@ -4,12 +4,12 @@
   "description": "Unified AI chat for all your free API keys with seamless context handoff and encrypted cross-device sync.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0d0e12",
-  "theme_color": "#0d0e12",
+  "background_color": "#090708",
+  "theme_color": "#090708",
   "orientation": "portrait-primary",
   "icons": [
     {
-      "src": "/favicon.svg?v=2",
+      "src": "/favicon.svg?v=3",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"

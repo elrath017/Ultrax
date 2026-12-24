@@ -1,9 +1,15 @@
 import {
+  Archive,
+  ArchiveRestore,
+  ArrowLeft,
+  Check,
   Cloud,
   Download,
   KeyRound,
+  MessageSquareDashed,
   MessageSquarePlus,
   Moon,
+  Palette,
   PanelLeftClose,
   Pencil,
   Pin,
@@ -13,8 +19,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
-import type { Conversation } from '../types/chat'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { THEME_PRESETS } from '../config/themes'
+import type { Conversation, ThemeId } from '../types/chat'
 import { UltraxLogo } from './UltraxLogo'
 
 interface SidebarProps {
@@ -22,18 +29,23 @@ interface SidebarProps {
   activeChatId: string | null
   isOpen: boolean
   theme: 'dark' | 'light'
+  themeId: ThemeId
   enabledKeyCount: number
   cloudUserEmail?: string | null
+  isTemporaryMode?: boolean
   onCloseMobile: () => void
   onNewChat: () => void
+  onToggleTemporaryChat?: () => void
   onSelectChat: (id: string) => void
   onRenameChat: (id: string, title: string) => void
   onTogglePin: (id: string) => void
+  onToggleArchive: (id: string) => void
   onExportChat: (id: string) => void
   onDeleteChat: (id: string) => void
   onOpenKeyVault: () => void
   onOpenCloudSync: () => void
   onOpenSettings: () => void
+  onSelectTheme: (themeId: ThemeId) => void
   onToggleTheme: () => void
 }
 
@@ -82,33 +94,70 @@ export function Sidebar({
   activeChatId,
   isOpen,
   theme,
+  themeId,
   enabledKeyCount,
   cloudUserEmail,
+  isTemporaryMode = false,
   onCloseMobile,
   onNewChat,
+  onToggleTemporaryChat,
   onSelectChat,
   onRenameChat,
   onTogglePin,
+  onToggleArchive,
   onExportChat,
   onDeleteChat,
   onOpenKeyVault,
   onOpenCloudSync,
   onOpenSettings,
+  onSelectTheme,
   onToggleTheme,
 }: SidebarProps) {
   const [search, setSearch] = useState('')
+  const [showArchived, setShowArchived] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false)
+  const themeMenuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!themeMenuOpen) return
+    const onOutside = (e: MouseEvent) => {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setThemeMenuOpen(false)
+      }
+    }
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setThemeMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onOutside)
+    document.addEventListener('keydown', onEsc)
+    return () => {
+      document.removeEventListener('mousedown', onOutside)
+      document.removeEventListener('keydown', onEsc)
+    }
+  }, [themeMenuOpen])
+
+  const archivedCount = useMemo(
+    () => conversations.filter((c) => !c.temporary && c.messages.length > 0 && c.archived).length,
+    [conversations],
+  )
 
   const filtered = useMemo(() => {
+    const base = conversations.filter(
+      (c) =>
+        !c.temporary &&
+        c.messages.length > 0 &&
+        (showArchived ? Boolean(c.archived) : !c.archived),
+    )
     const q = search.trim().toLowerCase()
-    if (!q) return conversations
-    return conversations.filter(
+    if (!q) return base
+    return base.filter(
       (c) =>
         c.title.toLowerCase().includes(q) ||
         c.messages.some((m) => m.content.toLowerCase().includes(q)),
     )
-  }, [conversations, search])
+  }, [conversations, search, showArchived])
 
   const groups = useMemo(() => groupConversations(filtered), [filtered])
 
@@ -153,36 +202,72 @@ export function Sidebar({
           </button>
         </div>
 
-        {/* New chat button */}
-        <div className="px-3 pb-2.5">
+        {/* New chat & temporary chat buttons */}
+        <div className="px-3 pb-2.5 flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => {
               onNewChat()
               onCloseMobile()
             }}
-            className="flex w-full items-center justify-between rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3.5 py-2.5 text-sm font-medium text-[var(--ux-text)] shadow-sm transition hover:border-indigo-500/40 hover:bg-[var(--ux-surface-hover)] cursor-pointer"
+            className="flex flex-1 min-w-0 items-center justify-between rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2.5 text-sm font-medium text-[var(--ux-text)] shadow-sm transition hover:border-red-600/45 hover:bg-[var(--ux-surface-hover)] cursor-pointer"
           >
-            <span className="inline-flex items-center gap-2.5">
-              <MessageSquarePlus className="h-4 w-4 text-indigo-400" />
-              New chat
+            <span className="inline-flex items-center gap-2 min-w-0 truncate">
+              <MessageSquarePlus className="h-4 w-4 text-red-400 shrink-0" />
+              <span className="truncate">New chat</span>
             </span>
-            <kbd className="rounded bg-[var(--ux-bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ux-text-muted)] border border-[var(--ux-border)]">
+            <kbd className="rounded bg-[var(--ux-bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ux-text-muted)] border border-[var(--ux-border)] shrink-0">
               Ctrl+K
             </kbd>
           </button>
+          {onToggleTemporaryChat && (
+            <button
+              type="button"
+              onClick={() => {
+                onToggleTemporaryChat()
+                onCloseMobile()
+              }}
+              className={`flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border transition cursor-pointer ${
+                isTemporaryMode
+                  ? 'border-dashed border-red-500 bg-red-600/20 text-red-300 shadow-sm shadow-red-900/30'
+                  : 'border-[var(--ux-border-strong)] bg-[var(--ux-surface)] text-[var(--ux-text-muted)] hover:border-red-600/45 hover:bg-[var(--ux-surface-hover)] hover:text-red-400'
+              }`}
+              title={
+                isTemporaryMode
+                  ? 'End temporary chat'
+                  : 'Start temporary chat (not saved to history or cloud)'
+              }
+              aria-label={isTemporaryMode ? 'End temporary chat' : 'Start temporary chat'}
+              aria-pressed={isTemporaryMode}
+            >
+              <MessageSquareDashed className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
         {/* Search */}
-        <div className="px-3 pb-3">
+        <div className="px-3 pb-2.5 space-y-2">
+          {showArchived && (
+            <button
+              type="button"
+              onClick={() => setShowArchived(false)}
+              className="flex w-full items-center gap-2 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ux-text-secondary)] transition hover:border-red-600/40 hover:text-[var(--ux-text)] cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Back to chats</span>
+              <span className="ml-auto rounded-full bg-[var(--ux-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ux-text-muted)]">
+                Archived
+              </span>
+            </button>
+          )}
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ux-text-muted)]" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search chats…"
-              className="w-full rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)]/70 py-2 lg:py-1.5 pl-8 pr-7 text-base sm:text-xs text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500/60 focus:outline-none"
+              placeholder={showArchived ? 'Search archived…' : 'Search chats…'}
+              className="w-full rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)]/70 py-2 lg:py-1.5 pl-8 pr-7 text-base sm:text-xs text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-red-600/60 focus:outline-none"
             />
             {search && (
               <button
@@ -200,7 +285,13 @@ export function Sidebar({
         <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-4">
           {groups.length === 0 ? (
             <div className="px-3 py-8 text-center text-xs text-[var(--ux-text-muted)]">
-              {search ? 'No matching conversations.' : 'Your conversations will appear here.'}
+              {search
+                ? showArchived
+                  ? 'No matching archived chats.'
+                  : 'No matching conversations.'
+                : showArchived
+                  ? 'No archived chats.'
+                  : 'Your conversations will appear here.'}
             </div>
           ) : (
             groups.map((group) => (
@@ -240,7 +331,7 @@ export function Sidebar({
                                 setEditingTitle('')
                               }
                             }}
-                            className="w-full rounded-lg border border-indigo-500 bg-[var(--ux-bg)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:outline-none"
+                            className="w-full rounded-lg border border-red-600 bg-[var(--ux-bg)] px-2.5 py-2 text-xs text-[var(--ux-text)] focus:outline-none"
                           />
                         ) : (
                           <>
@@ -253,12 +344,12 @@ export function Sidebar({
                               className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left text-[13px] cursor-pointer"
                             >
                               {conv.pinned && (
-                                <Pin className="h-3 w-3 shrink-0 text-indigo-400" />
+                                <Pin className="h-3 w-3 shrink-0 text-red-400" />
                               )}
                               <span className="truncate flex-1">{conv.title}</span>
                               {modelCount > 1 && (
                                 <span
-                                  className="shrink-0 rounded bg-indigo-500/15 px-1 py-0.5 font-mono text-[9px] font-semibold text-indigo-400 group-hover:hidden"
+                                  className="shrink-0 rounded bg-red-600/15 px-1 py-0.5 font-mono text-[9px] font-semibold text-red-400 group-hover:hidden"
                                   title={`${modelCount} models contributed to this chat`}
                                 >
                                   {modelCount} AI
@@ -280,12 +371,28 @@ export function Sidebar({
                                 }}
                                 className={`rounded-md p-1.5 lg:p-1 transition cursor-pointer ${
                                   conv.pinned
-                                    ? 'text-indigo-400'
-                                    : 'text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-indigo-400'
+                                    ? 'text-red-400'
+                                    : 'text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-red-400'
                                 }`}
                                 title={conv.pinned ? 'Unpin' : 'Pin'}
                               >
                                 <Pin className={`h-3.5 w-3.5 lg:h-3 lg:w-3 ${conv.pinned ? 'fill-current' : ''}`} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  onToggleArchive(conv.id)
+                                }}
+                                className="rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-[var(--ux-text)] cursor-pointer"
+                                title={conv.archived ? 'Unarchive chat' : 'Archive chat'}
+                                aria-label={conv.archived ? 'Unarchive chat' : 'Archive chat'}
+                              >
+                                {conv.archived ? (
+                                  <ArchiveRestore className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                                ) : (
+                                  <Archive className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                                )}
                               </button>
                               <button
                                 type="button"
@@ -335,19 +442,34 @@ export function Sidebar({
 
         {/* Footer controls */}
         <div className="border-t border-[var(--ux-border)] p-3 space-y-1.5">
+          {!showArchived && archivedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowArchived(true)}
+              className="flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--ux-text-secondary)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2.5 min-w-0">
+                <Archive className="h-4 w-4 shrink-0 text-[var(--ux-text-muted)]" />
+                <span className="truncate">Archived chats</span>
+              </span>
+              <span className="rounded-full bg-[var(--ux-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ux-text-muted)] border border-[var(--ux-border)] shrink-0">
+                {archivedCount}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenCloudSync}
             className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-[var(--ux-text)] transition hover:bg-[var(--ux-surface-hover)] cursor-pointer"
           >
             <span className="inline-flex items-center gap-2.5 min-w-0">
-              <Cloud className={`h-4 w-4 shrink-0 ${cloudUserEmail ? 'text-emerald-400' : 'text-indigo-400'}`} />
+              <Cloud className={`h-4 w-4 shrink-0 ${cloudUserEmail ? 'text-emerald-400' : 'text-red-400'}`} />
               <span className="truncate">{cloudUserEmail || 'Cloud Sync & Vault'}</span>
             </span>
             {cloudUserEmail ? (
               <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" title="Synced" />
             ) : (
-              <span className="rounded-full bg-indigo-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-indigo-400 shrink-0">
+              <span className="rounded-full bg-red-600/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-red-400 shrink-0">
                 Free
               </span>
             )}
@@ -359,7 +481,7 @@ export function Sidebar({
             className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-[var(--ux-text)] transition hover:bg-[var(--ux-surface-hover)] cursor-pointer"
           >
             <span className="inline-flex items-center gap-2.5">
-              <KeyRound className="h-4 w-4 text-indigo-400" />
+              <KeyRound className="h-4 w-4 text-red-400" />
               API Keys & Providers
             </span>
             <span
@@ -373,7 +495,7 @@ export function Sidebar({
             </span>
           </button>
 
-          <div className="flex items-center gap-1.5">
+          <div className="relative flex items-center gap-1.5" ref={themeMenuRef}>
             <button
               type="button"
               onClick={onOpenSettings}
@@ -384,12 +506,80 @@ export function Sidebar({
             </button>
             <button
               type="button"
+              onClick={() => setThemeMenuOpen((v) => !v)}
+              className={`flex items-center justify-center rounded-xl p-2 transition cursor-pointer ${
+                themeMenuOpen
+                  ? 'bg-red-600/18 text-red-400'
+                  : 'text-[var(--ux-text-secondary)] hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)]'
+              }`}
+              title="Choose color theme"
+              aria-label="Choose color theme"
+              aria-expanded={themeMenuOpen}
+            >
+              <Palette className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={onToggleTheme}
               className="flex items-center justify-center rounded-xl p-2 text-[var(--ux-text-secondary)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer"
-              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
             >
               {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
+
+            {themeMenuOpen && (
+              <div className="absolute bottom-[calc(100%+10px)] left-0 right-0 z-50 rounded-2xl border border-[var(--ux-border-strong)] bg-white dark:bg-[var(--ux-surface-elevated)] p-2.5 shadow-2xl shadow-black/50 ultrax-animate-in">
+                <div className="mb-2 flex items-center justify-between px-1">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ux-text-muted)]">
+                    Themes
+                  </span>
+                  <span className="text-[10px] text-[var(--ux-text-muted)]">
+                    {THEME_PRESETS.length} styles
+                  </span>
+                </div>
+                <div className="grid max-h-[50dvh] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
+                  {THEME_PRESETS.map((preset) => {
+                    const active = preset.id === themeId
+                    const shortName = preset.name
+                      .replace(/^(Pure|Royal|Deep|Copper|Midnight)\s+/i, '')
+                      .split(' ')[0]
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectTheme(preset.id)
+                          setThemeMenuOpen(false)
+                        }}
+                        title={preset.name}
+                        className={`flex items-center gap-1.5 rounded-xl border px-2 py-1.5 text-left transition cursor-pointer ${
+                          active
+                            ? 'border-red-500/65 bg-red-600/12 text-[var(--ux-text)]'
+                            : 'border-[var(--ux-border)] bg-[var(--ux-bg)]/50 text-[var(--ux-text-secondary)] hover:border-[var(--ux-border-strong)] hover:text-[var(--ux-text)]'
+                        }`}
+                      >
+                        <span
+                          className="relative h-4.5 w-4.5 shrink-0 overflow-hidden rounded-full ring-1 ring-white/15"
+                          style={{
+                            background: `radial-gradient(circle at 35% 30%, ${preset.previewGlow}, ${preset.previewBg} 75%)`,
+                          }}
+                        >
+                          <span
+                            className="absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: preset.previewAccent }}
+                          />
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-[10.5px] font-medium">
+                          {shortName}
+                        </span>
+                        {active && <Check className="h-3 w-3 shrink-0 text-red-400" />}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
         </div>

@@ -43,6 +43,7 @@ interface ComposerProps {
   webSearchEnabled: boolean
   isGenerating: boolean
   hasMessages: boolean
+  isTemporaryMode?: boolean
   onSend: (content: string, attachments: Attachment[]) => void
   onSelectModel?: (keyId: string, model: string) => void
   onSwitchGradioSpace?: (keyId: string, preset: GradioSpacePreset) => void
@@ -68,6 +69,7 @@ export function Composer({
   webSearchEnabled,
   isGenerating,
   hasMessages,
+  isTemporaryMode = false,
   onSend,
   onSelectModel,
   onSwitchGradioSpace,
@@ -254,7 +256,13 @@ export function Composer({
           )}
         </div>
       )}
-      <div className="rounded-3xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] shadow-xl shadow-black/15 transition focus-within:border-indigo-500/50 focus-within:ring-2 focus-within:ring-indigo-500/15">
+      <div
+        className={`rounded-3xl border bg-[var(--ux-surface)] shadow-xl shadow-black/25 transition focus-within:ring-2 ${
+          isTemporaryMode
+            ? 'border-dashed border-red-500/50 focus-within:border-red-400 focus-within:ring-red-600/20'
+            : 'border-[var(--ux-border-strong)] focus-within:border-red-600/50 focus-within:ring-red-600/15'
+        }`}
+      >
         {/* Pending attachments strip */}
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-2 px-4 pt-3 pb-1">
@@ -270,7 +278,7 @@ export function Composer({
                     className="h-9 w-9 rounded-lg object-cover"
                   />
                 ) : (
-                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-400">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-red-600/15 text-red-400">
                     <FileText className="h-4 w-4" />
                   </div>
                 )}
@@ -309,7 +317,9 @@ export function Composer({
                   ? `Describe the video clip to generate with ${activeKey.label}…`
                   : isTtsMode
                     ? `Enter text to speak aloud with ${activeKey.label}…`
-                    : `Message ${activeKey.label}…`
+                    : isTemporaryMode
+                      ? `Temporary chat with ${activeKey.label}… (not saved)`
+                      : `Message ${activeKey.label}…`
               : 'Add a free API key to start…'
           }
           className="w-full resize-none bg-transparent px-4 sm:px-5 pt-3.5 sm:pt-4 pb-2.5 text-base sm:text-[0.95rem] leading-relaxed text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:outline-none min-h-[52px] max-h-[180px] sm:max-h-[210px]"
@@ -364,7 +374,7 @@ export function Composer({
             <button
               type="button"
               onClick={onInspectContext}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-indigo-400 cursor-pointer"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-red-400 cursor-pointer"
               title="Inspect or change context handoff mode"
             >
               <ArrowLeftRight className="h-3.5 w-3.5" />
@@ -384,7 +394,7 @@ export function Composer({
                     }
                     setModelMenuOpen((v) => !v)
                   }}
-                  className="inline-flex w-full items-center gap-1.5 rounded-xl bg-[var(--ux-bg)]/80 px-2 sm:px-2.5 py-1.5 text-[11px] font-medium text-[var(--ux-text-secondary)] border border-[var(--ux-border)] transition hover:border-indigo-500/45 hover:text-[var(--ux-text)] cursor-pointer max-w-[calc(100vw-156px)] sm:max-w-[260px]"
+                  className="inline-flex w-full items-center gap-1.5 rounded-xl bg-[var(--ux-bg)]/80 px-2 sm:px-2.5 py-1.5 text-[11px] font-medium text-[var(--ux-text-secondary)] border border-[var(--ux-border)] transition hover:border-red-600/45 hover:text-[var(--ux-text)] cursor-pointer max-w-[calc(100vw-156px)] sm:max-w-[260px]"
                   title={`Select model for ${activeKey.label}`}
                 >
                   <ProviderBadge providerId={activeKey.providerId} size="xs" />
@@ -410,7 +420,7 @@ export function Composer({
                       className="fixed inset-0 z-40 bg-black/40 sm:hidden"
                       onClick={() => setModelMenuOpen(false)}
                     />
-                    <div className="fixed inset-x-3 bottom-[calc(5.2rem+env(safe-area-inset-bottom))] z-50 sm:absolute sm:inset-x-auto sm:bottom-[calc(100%+10px)] sm:right-0 sm:w-[320px] max-h-[65dvh] flex flex-col overflow-hidden rounded-2xl border border-[var(--ux-border-strong)] bg-white dark:bg-[#1d212b] shadow-2xl shadow-black/45 ultrax-animate-in">
+                    <div className="fixed inset-x-3 bottom-[calc(5.2rem+env(safe-area-inset-bottom))] z-50 sm:absolute sm:inset-x-auto sm:bottom-[calc(100%+10px)] sm:right-0 sm:w-[320px] max-h-[65dvh] flex flex-col overflow-hidden rounded-2xl border border-[var(--ux-border-strong)] bg-white dark:bg-[var(--ux-surface-elevated)] shadow-2xl shadow-black/45 ultrax-animate-in">
                     {/* Popover header */}
                     <div className="flex items-center justify-between gap-2 border-b border-[var(--ux-border)] px-3 py-2">
                       <div className="flex items-center gap-2 min-w-0">
@@ -438,7 +448,7 @@ export function Composer({
                             }
                           }}
                           disabled={syncingModels}
-                          className="rounded-lg p-1.5 text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-indigo-400 cursor-pointer disabled:opacity-50"
+                          className="rounded-lg p-1.5 text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-red-400 cursor-pointer disabled:opacity-50"
                           title={`Sync live models from ${activePreset.shortName}`}
                         >
                           {syncingModels ? (
@@ -514,7 +524,7 @@ export function Composer({
                                   <span
                                     className={`rounded px-1 py-0.5 text-[9px] font-semibold uppercase ${
                                       space.hw === 'GPU'
-                                        ? 'bg-indigo-500/15 text-indigo-400'
+                                        ? 'bg-red-600/15 text-red-400'
                                         : 'bg-slate-500/15 text-slate-400'
                                     }`}
                                   >
@@ -544,7 +554,7 @@ export function Composer({
                                 }}
                                 className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition cursor-pointer ${
                                   isSelected
-                                    ? 'bg-indigo-500/20 text-[var(--ux-text)] font-medium'
+                                    ? 'bg-red-600/20 text-[var(--ux-text)] font-medium'
                                     : 'text-[var(--ux-text-secondary)] hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)]'
                                 }`}
                               >
@@ -565,7 +575,7 @@ export function Composer({
                                     </span>
                                   )}
                                   {meta?.reasoning && (
-                                    <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-violet-400">
+                                    <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-red-400">
                                       Think
                                     </span>
                                   )}
@@ -574,7 +584,7 @@ export function Composer({
                                       Free
                                     </span>
                                   )}
-                                  {isSelected && <Check className="h-3.5 w-3.5 text-indigo-400" />}
+                                  {isSelected && <Check className="h-3.5 w-3.5 text-red-400" />}
                                 </div>
                               </button>
                             )
@@ -598,12 +608,12 @@ export function Composer({
                               value={customModel}
                               onChange={(e) => setCustomModel(e.target.value)}
                               placeholder="Custom model ID…"
-                              className="flex-1 min-w-0 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)] px-2.5 py-1 text-base sm:text-[11px] font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500 focus:outline-none"
+                              className="flex-1 min-w-0 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)] px-2.5 py-1 text-base sm:text-[11px] font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-red-600 focus:outline-none"
                             />
                             <button
                               type="submit"
                               disabled={!customModel.trim()}
-                              className="rounded-lg bg-indigo-500 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-indigo-600 disabled:opacity-40 cursor-pointer shrink-0"
+                              className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-red-700 disabled:opacity-40 cursor-pointer shrink-0"
                             >
                               Use
                             </button>
@@ -642,7 +652,7 @@ export function Composer({
                 disabled={!canSend && Boolean(activeKey)}
                 className={`flex h-9 w-9 items-center justify-center rounded-2xl transition cursor-pointer ${
                   canSend
-                    ? 'ultrax-gradient-bg text-white shadow-md shadow-indigo-500/25 hover:brightness-110'
+                    ? 'ultrax-gradient-bg text-white shadow-md shadow-red-600/25 hover:brightness-110'
                     : 'bg-[var(--ux-surface-hover)] text-[var(--ux-text-muted)] cursor-not-allowed opacity-60'
                 }`}
                 title="Send message (Enter)"

@@ -30,6 +30,7 @@ export const DEFAULT_SEARCH_CONFIG: WebSearchConfig = {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
+  themeId: 'crimson',
   handoffMode: 'full',
   maxContextMessages: 40,
   recentWindowSize: 12,
@@ -68,11 +69,10 @@ export function loadConversations(): Conversation[] {
   const list = safeRead<Conversation[]>(STORAGE_KEYS.conversations, [])
   if (!Array.isArray(list)) return []
   return list
+    .filter((conv) => !conv.temporary && Array.isArray(conv.messages) && conv.messages.length > 0)
     .map((conv) => ({
       ...conv,
-      messages: Array.isArray(conv.messages)
-        ? conv.messages.map((m) => ({ ...m, isStreaming: false }))
-        : [],
+      messages: conv.messages.map((m) => ({ ...m, isStreaming: false })),
     }))
     .sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
@@ -81,7 +81,8 @@ export function loadConversations(): Conversation[] {
 }
 
 export function saveConversations(conversations: Conversation[]): boolean {
-  return safeWrite(STORAGE_KEYS.conversations, conversations)
+  const persisted = conversations.filter((conv) => !conv.temporary && conv.messages.length > 0)
+  return safeWrite(STORAGE_KEYS.conversations, persisted)
 }
 
 export function loadKeyProfiles(): ApiKeyProfile[] {

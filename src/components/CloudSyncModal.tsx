@@ -5,6 +5,7 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Mail,
   RefreshCw,
   ShieldCheck,
   Unlock,
@@ -29,7 +30,10 @@ interface CloudSyncModalProps {
   localKeyCount: number
   localChatCount: number
   onClose: () => void
+  awaitingMagicLinkEmail?: boolean
   onSignInGoogle: () => Promise<void>
+  onSendMagicLink: (email: string) => Promise<void>
+  onCompleteMagicLink: (email: string) => Promise<void>
   onSignOut: () => Promise<void>
   onPushAllChats: () => Promise<void>
   onReplaceLocalWithCloud: () => Promise<void>
@@ -51,7 +55,10 @@ export function CloudSyncModal({
   localKeyCount,
   localChatCount,
   onClose,
+  awaitingMagicLinkEmail = false,
   onSignInGoogle,
+  onSendMagicLink,
+  onCompleteMagicLink,
   onSignOut,
   onPushAllChats,
   onReplaceLocalWithCloud,
@@ -64,6 +71,8 @@ export function CloudSyncModal({
   const [confirmPassphrase, setConfirmPassphrase] = useState('')
   const [rememberOnDevice, setRememberOnDevice] = useState(true)
   const [mode, setMode] = useState<'unlock' | 'save'>(() => (remoteVaultMeta ? 'unlock' : 'save'))
+  const [magicEmail, setMagicEmail] = useState('')
+  const [magicLinkSent, setMagicLinkSent] = useState(false)
   const [busy, setBusy] = useState(false)
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
@@ -91,7 +100,7 @@ export function CloudSyncModal({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[var(--ux-border)] px-5 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-red-600/15 text-red-400">
               <Cloud className="h-4.5 w-4.5" />
             </div>
             <div>
@@ -128,7 +137,7 @@ export function CloudSyncModal({
           ) : !user ? (
             <div className="space-y-4">
               <div className="rounded-2xl border border-[var(--ux-border)] bg-[var(--ux-bg)]/50 p-5 text-center space-y-3">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl ultrax-gradient-bg text-white shadow-lg shadow-indigo-500/20">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl ultrax-gradient-bg text-white shadow-lg shadow-red-600/20">
                   <ShieldCheck className="h-6 w-6" />
                 </div>
                 <div>
@@ -145,7 +154,7 @@ export function CloudSyncModal({
                   type="button"
                   disabled={busy}
                   onClick={() => runAction(onSignInGoogle)}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl ultrax-gradient-bg px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-500/20 transition hover:brightness-110 cursor-pointer disabled:opacity-60"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl ultrax-gradient-bg px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-red-600/20 transition hover:brightness-110 cursor-pointer disabled:opacity-60"
                 >
                   {busy ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -155,6 +164,74 @@ export function CloudSyncModal({
                   Continue with Google
                 </button>
               </div>
+
+              {/* Passwordless Email Magic Link (no password needed) */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  if (!magicEmail.trim()) {
+                    setStatusMsg({ ok: false, text: 'Enter your email address.' })
+                    return
+                  }
+                  if (awaitingMagicLinkEmail) {
+                    runAction(async () => {
+                      await onCompleteMagicLink(magicEmail)
+                      setMagicEmail('')
+                    })
+                  } else {
+                    runAction(async () => {
+                      await onSendMagicLink(magicEmail)
+                      setMagicLinkSent(true)
+                    }, 'Magic link sent! Open it from your inbox (check Spam if needed).')
+                  }
+                }}
+                className="rounded-2xl border border-[var(--ux-border)] bg-[var(--ux-bg)]/45 p-4 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ux-text)]">
+                    <Mail className="h-3.5 w-3.5 text-red-400" />
+                    {awaitingMagicLinkEmail
+                      ? 'Confirm email to finish sign-in'
+                      : 'Passwordless Email Magic Link'}
+                  </span>
+                  <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-emerald-400 shrink-0">
+                    No password
+                  </span>
+                </div>
+                <input
+                  type="email"
+                  value={magicEmail}
+                  onChange={(e) => {
+                    setMagicEmail(e.target.value)
+                    setMagicLinkSent(false)
+                  }}
+                  placeholder="Your Google account email"
+                  autoComplete="email"
+                  className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-base sm:text-xs text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-red-600 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-xs font-semibold text-[var(--ux-text)] transition hover:border-red-600/50 hover:bg-[var(--ux-surface-hover)] cursor-pointer disabled:opacity-50"
+                >
+                  {busy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Mail className="h-3.5 w-3.5 text-red-400" />
+                  )}
+                  {awaitingMagicLinkEmail
+                    ? 'Complete Sign-In'
+                    : magicLinkSent
+                      ? 'Resend Magic Link'
+                      : 'Send Magic Link'}
+                </button>
+                <p className="text-[10px] leading-snug text-[var(--ux-text-muted)]">
+                  {awaitingMagicLinkEmail
+                    ? 'You opened the link in a different browser — re-enter your email once to confirm and sign in.'
+                    : 'Sends a one-time expiring login link to your inbox. Signs into the same Google account where Google Sign-In isn’t available.'}
+                </p>
+              </form>
+
               <p className="text-center text-[11px] text-[var(--ux-text-muted)]">
                 Local-only mode still works even if you stay signed out.
               </p>
@@ -171,7 +248,7 @@ export function CloudSyncModal({
                       className="h-9 w-9 rounded-full border border-[var(--ux-border-strong)]"
                     />
                   ) : (
-                    <div className="flex h-9 w-9 items-center justify-center rounded-full bg-indigo-500/20 text-xs font-bold text-indigo-400">
+                    <div className="flex h-9 w-9 items-center justify-center rounded-full bg-red-600/20 text-xs font-bold text-red-400">
                       {(user.email || 'U')[0].toUpperCase()}
                     </div>
                   )}
@@ -205,7 +282,7 @@ export function CloudSyncModal({
                           syncStatus === 'synced'
                             ? 'bg-emerald-400'
                             : syncStatus === 'syncing'
-                              ? 'bg-indigo-400 animate-pulse'
+                              ? 'bg-red-400 animate-pulse'
                               : 'bg-rose-400'
                         }`}
                       />
@@ -225,7 +302,7 @@ export function CloudSyncModal({
                     type="button"
                     disabled={busy}
                     onClick={() => runAction(onPushAllChats, 'All local chats uploaded to cloud.')}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-500/15 px-3 py-1.5 text-[11px] font-semibold text-indigo-400 hover:bg-indigo-500 hover:text-white transition cursor-pointer disabled:opacity-50"
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-red-600/15 px-3 py-1.5 text-[11px] font-semibold text-red-400 hover:bg-red-600 hover:text-white transition cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3 w-3 ${busy ? 'animate-spin' : ''}`} />
                     Sync now
@@ -258,7 +335,7 @@ export function CloudSyncModal({
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ux-text)]">
-                      <Lock className="h-3.5 w-3.5 text-indigo-400" />
+                      <Lock className="h-3.5 w-3.5 text-red-400" />
                       Passphrase-Encrypted API Key Vault
                     </div>
                     <p className="mt-0.5 text-[11px] text-[var(--ux-text-muted)]">
@@ -310,7 +387,7 @@ export function CloudSyncModal({
                     type="checkbox"
                     checked={rememberOnDevice}
                     onChange={(e) => setRememberOnDevice(e.target.checked)}
-                    className="mt-0.5 accent-indigo-500"
+                    className="mt-0.5 accent-red-600"
                   />
                   <div>
                     <div className="font-medium text-[var(--ux-text)]">
@@ -332,7 +409,7 @@ export function CloudSyncModal({
                     }}
                     className={`rounded-lg py-1.5 text-xs font-medium transition cursor-pointer ${
                       mode === 'save'
-                        ? 'bg-indigo-500/20 text-indigo-300'
+                        ? 'bg-red-600/20 text-red-300'
                         : 'text-[var(--ux-text-muted)] hover:text-[var(--ux-text)]'
                     }`}
                   >
@@ -346,7 +423,7 @@ export function CloudSyncModal({
                     }}
                     className={`rounded-lg py-1.5 text-xs font-medium transition cursor-pointer ${
                       mode === 'unlock'
-                        ? 'bg-indigo-500/20 text-indigo-300'
+                        ? 'bg-red-600/20 text-red-300'
                         : 'text-[var(--ux-text-muted)] hover:text-[var(--ux-text)]'
                     }`}
                   >
@@ -362,7 +439,7 @@ export function CloudSyncModal({
                       onChange={(e) => setPassphrase(e.target.value)}
                       placeholder="Create / enter vault passphrase (min 6 chars)"
                       autoComplete="new-password"
-                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-xs text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-xs text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                     />
                     <input
                       type="password"
@@ -370,7 +447,7 @@ export function CloudSyncModal({
                       onChange={(e) => setConfirmPassphrase(e.target.value)}
                       placeholder="Confirm passphrase"
                       autoComplete="new-password"
-                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-xs text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-xs text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                     />
                     <button
                       type="button"
@@ -404,7 +481,7 @@ export function CloudSyncModal({
                       onChange={(e) => setPassphrase(e.target.value)}
                       placeholder="Enter your vault passphrase to decrypt keys"
                       autoComplete="current-password"
-                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-xs text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-xs text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                     />
                     <button
                       type="button"
@@ -415,7 +492,7 @@ export function CloudSyncModal({
                           setPassphrase('')
                         }, 'Vault unlocked — keys loaded & auto-sync enabled!')
                       }
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-500 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-600 cursor-pointer disabled:opacity-50"
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 cursor-pointer disabled:opacity-50"
                     >
                       {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Unlock className="h-3.5 w-3.5" />}
                       Unlock & Enable Auto-Sync

@@ -95,6 +95,7 @@ function sanitizeConversationForCloud(conv: Conversation): Record<string, unknow
     messages: sanitizedMessages,
     systemPrompt: (conv.systemPrompt || '').slice(0, 10000),
     pinned: Boolean(conv.pinned),
+    archived: Boolean(conv.archived),
     uncensored: Boolean(conv.uncensored),
     createdAt: conv.createdAt,
     updatedAt: conv.updatedAt,

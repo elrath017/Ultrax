@@ -74,6 +74,8 @@ export interface Attachment {
   kind: 'image' | 'text'
   /** Data URL for images, plain text content for text/code files */
   data: string
+  /** Persisted media ID stored in IndexedDB & Firestore users/{uid}/media/{mediaId} */
+  mediaId?: string
 }
 
 export interface SwitchContextMeta {
@@ -156,7 +158,9 @@ export interface Conversation {
   messages: ChatMessage[]
   systemPrompt: string
   pinned: boolean
+  archived?: boolean
   uncensored?: boolean
+  temporary?: boolean
   createdAt: number
   updatedAt: number
   /** Rolling summary cached for hybrid long-context handoffs */
@@ -165,8 +169,25 @@ export interface Conversation {
   activeModel?: string
 }
 
+export type ThemeId =
+  | 'crimson'
+  | 'midnight'
+  | 'emerald'
+  | 'ocean'
+  | 'amber'
+  | 'amethyst'
+  | 'obsidian'
+  | 'cyberpunk'
+  | 'teal'
+  | 'sunset'
+  | 'sakura'
+  | 'norddark'
+  | 'light'
+  | 'nord'
+
 export interface AppSettings {
   theme: 'dark' | 'light'
+  themeId?: ThemeId
   handoffMode: HandoffMode
   maxContextMessages: number
   recentWindowSize: number

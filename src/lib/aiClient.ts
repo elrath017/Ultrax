@@ -166,11 +166,15 @@ function buildOpenAIMessages(payload: PreparedContextPayload): Array<Record<stri
         parts.push({ type: 'text', text: msg.content })
       }
       for (const att of msg.attachments) {
-        if (att.kind === 'image') {
+        if (att.kind === 'image' && att.data) {
           parts.push({ type: 'image_url', image_url: { url: att.data } })
         }
       }
-      messages.push({ role: 'user', content: parts })
+      if (parts.length > 0) {
+        messages.push({ role: 'user', content: parts })
+      } else {
+        messages.push({ role: 'user', content: msg.content })
+      }
     } else {
       messages.push({ role: msg.role, content: msg.content })
     }
@@ -234,7 +238,10 @@ function buildAnthropicMessages(payload: PreparedContextPayload): Array<Record<s
       if (msg.content.trim()) {
         blocks.push({ type: 'text', text: msg.content })
       }
-      return { role: 'user', content: blocks }
+      if (blocks.length > 0) {
+        return { role: 'user', content: blocks }
+      }
+      return { role: 'user', content: msg.content }
     }
     return { role: msg.role, content: msg.content }
   })
@@ -1143,8 +1150,28 @@ function buildGradioArgs(
       typeof param.type === 'string' ? param.type.toLowerCase() : (param.type?.type ?? '').toLowerCase()
 
     // Skip negative prompt box so it stays at its default
-    if (/negative/.test(name)) {
+    if (/negative|\bneg_?prompt\b/.test(name)) {
       return param.parameter_has_default ? param.parameter_default : ''
+    }
+    // Skip selector/config string fields (model, style, scheduler, lora, etc.) so
+    // the user's prompt lands in the actual prompt textbox and defaults stay intact.
+    const isSelectorOrConfig =
+      component === 'dropdown' ||
+      component === 'radio' ||
+      component === 'image' ||
+      component === 'gallery' ||
+      /\b(model|model_choice|model_id|checkpoint|ckpt|style|style_selection|sampler|scheduler|lora|lora_1|lora_adapter|custom_lora|quality_prompt|aspect|aspect_choice|aspect_ratio|resolution|resolution_choice|size|mode|res_mode|preset|ref_image|ref_image_1|ref_image_2|reference|input_image|extra_images|multi_refs|ref_gallery)\b/.test(
+        name,
+      )
+    if (isSelectorOrConfig) {
+      if (param.parameter_has_default && param.parameter_default !== undefined) {
+        return param.parameter_default
+      }
+      if (component === 'gallery' || typeStr === 'array') return []
+      if (component === 'image' || /image|reference|ref_/.test(name) || typeStr === 'object') {
+        return null
+      }
+      return ''
     }
     // Chatbot / history parameter
     if (/history|chatbot/.test(name) || component === 'chatbot') {
@@ -1212,7 +1239,47 @@ async function fetchGradioInfo(
   return { info: {}, prefix: '/gradio_api' }
 }
 
+function isGradioQuotaOrAuthError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'AbortError') return false
+  if (err instanceof ProviderApiError) {
+    if (err.isRateLimit || err.status === 429 || err.status === 401 || err.status === 403) {
+      return true
+    }
+    return /zerogpu|quota|runs limit|rate limit|exceeded|authenticate|huggingface token|hf_token|sign in|login|unauthorized/i.test(
+      err.message,
+    )
+  }
+  return false
+}
+
 async function callGradioSpace(args: {
+  baseUrl: string
+  apiKey: string
+  endpoint: string
+  payload: PreparedContextPayload
+  temperature: number
+  useProxy: boolean
+  signal: AbortSignal
+  callbacks: StreamCallbacks
+}): Promise<{ content: string; reasoning: string; media?: GeneratedMedia[] }> {
+  const token = args.apiKey.trim()
+  // Always attempt anonymously first (even when an HF token is saved) to protect
+  // account privacy and preserve personal ZeroGPU quota. Only fall back to the
+  // saved HF token on the exact same Space if anonymous quota/auth blocks the call.
+  try {
+    return await callGradioSpaceOnce({ ...args, apiKey: '' })
+  } catch (err) {
+    if (args.signal.aborted || !token || !isGradioQuotaOrAuthError(err)) {
+      throw err
+    }
+    console.info(
+      `[Ultrax Gradio] Anonymous request on "${args.baseUrl}" hit quota/auth limit — retrying with saved HF token.`,
+    )
+    return await callGradioSpaceOnce({ ...args, apiKey: token })
+  }
+}
+
+async function callGradioSpaceOnce(args: {
   baseUrl: string
   apiKey: string
   endpoint: string
@@ -1239,11 +1306,12 @@ async function callGradioSpace(args: {
     headers['Authorization'] = `Bearer ${apiKey}`
   }
 
-  // Timeout wrapper for /info + initial queue POST so sleeping/dead Spaces fail fast for auto-switch
+  // Timeout wrapper for /info + initial queue POST so dead/sleeping Spaces fail fast for auto-switch
+  // while giving waking Spaces generous room (35s).
   const connectController = new AbortController()
   const onParentAbort = () => connectController.abort()
   signal.addEventListener('abort', onParentAbort, { once: true })
-  const connectTimeout = window.setTimeout(() => connectController.abort(), 20000)
+  const connectTimeout = window.setTimeout(() => connectController.abort(), 35_000)
 
   let info: GradioInfoResponse = {}
   let prefix: '/gradio_api' | '' = '/gradio_api'
@@ -1344,78 +1412,131 @@ async function callGradioSpace(args: {
     throw new ProviderApiError('Gradio Space did not return an event_id.')
   }
 
-  // Step 2: Stream result via SSE
+  // Step 2: Stream result via SSE using a smart resettable inactivity watchdog.
+  // Healthy ZeroGPU generations that take 3–5+ min keep sending heartbeats/progress frames,
+  // which reset the idle timer every time bytes arrive — so they are NEVER cut off early.
+  // Only a completely silent/stalled stream (no bytes for 3m, or 4m for video) or a runaway
+  // infinite loop exceeding the hard safety ceiling (10m, or 15m for video) triggers timeout.
+  const idleTimeoutMs = category === 'video' ? 240_000 : 180_000
+  const maxTotalMs = category === 'video' ? 900_000 : 600_000
+  const streamController = new AbortController()
+  const onParentStreamAbort = () => streamController.abort()
+  signal.addEventListener('abort', onParentStreamAbort, { once: true })
+
+  let abortReason: 'idle' | 'max' | null = null
+  let idleTimer = window.setTimeout(() => {
+    abortReason = 'idle'
+    streamController.abort()
+  }, idleTimeoutMs)
+  const resetIdleTimer = () => {
+    window.clearTimeout(idleTimer)
+    idleTimer = window.setTimeout(() => {
+      abortReason = 'idle'
+      streamController.abort()
+    }, idleTimeoutMs)
+  }
+  const maxTimer = window.setTimeout(() => {
+    abortReason = 'max'
+    streamController.abort()
+  }, maxTotalMs)
+
   const streamBase = initRes.url.replace(/\/+$/, '')
-  const streamRes = await smartFetch(
-    `${streamBase}/${encodeURIComponent(eventId)}`,
-    {
-      method: 'GET',
-      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
-      signal,
-    },
-    useProxy,
-  )
-
-  if (!streamRes.ok) {
-    throw new ProviderApiError(await parseErrorMessage(streamRes), streamRes.status)
-  }
-  if (!streamRes.body) {
-    throw new ProviderApiError('Gradio Space returned an empty SSE stream.')
-  }
-
-  const reader = streamRes.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let currentEvent = ''
   let latestRaw = ''
   let latestMedia: GeneratedMedia[] = []
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
+  try {
+    const streamRes = await smartFetch(
+      `${streamBase}/${encodeURIComponent(eventId)}`,
+      {
+        method: 'GET',
+        headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+        signal: streamController.signal,
+      },
+      useProxy,
+    )
 
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() ?? ''
+    if (!streamRes.ok) {
+      throw new ProviderApiError(await parseErrorMessage(streamRes), streamRes.status)
+    }
+    if (!streamRes.body) {
+      throw new ProviderApiError('Gradio Space returned an empty SSE stream.')
+    }
 
-    for (const rawLine of lines) {
-      const line = rawLine.trim()
-      if (!line) {
-        currentEvent = ''
-        continue
-      }
-      if (line.startsWith('event:')) {
-        currentEvent = line.slice(6).trim()
-        continue
-      }
-      if (!line.startsWith('data:')) continue
-      const dataStr = line.slice(5).trim()
-      if (!dataStr || dataStr === 'null') continue
+    // Connected to SSE stream — reset idle watchdog
+    resetIdleTimer()
 
-      if (currentEvent === 'error') {
-        throw new ProviderApiError(`Gradio Space error: ${dataStr.slice(0, 260)}`)
-      }
+    const reader = streamRes.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let currentEvent = ''
 
-      if (currentEvent === 'generating' || currentEvent === 'complete' || !currentEvent) {
-        try {
-          const parsed = JSON.parse(dataStr) as unknown
-          const { text, media } = extractGradioOutput(parsed, spaceUrl)
-          if (media.length > 0) latestMedia = media
-          if (text) latestRaw = text
-          if (text || media.length > 0) {
-            const split = splitThinkTags(latestRaw)
-            callbacks.onChunk(
-              split.content,
-              split.reasoning,
-              undefined,
-              latestMedia.length > 0 ? latestMedia : undefined,
-            )
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+
+      // Any received chunk (heartbeat, queue update, progress, generating token) proves
+      // the Space is still alive and working — keep resetting the inactivity timer.
+      resetIdleTimer()
+
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() ?? ''
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim()
+        if (!line) {
+          currentEvent = ''
+          continue
+        }
+        if (line.startsWith('event:')) {
+          currentEvent = line.slice(6).trim()
+          continue
+        }
+        if (!line.startsWith('data:')) continue
+        const dataStr = line.slice(5).trim()
+        if (!dataStr || dataStr === 'null') continue
+
+        if (currentEvent === 'error') {
+          throw new ProviderApiError(`Gradio Space error: ${dataStr.slice(0, 260)}`)
+        }
+
+        if (currentEvent === 'generating' || currentEvent === 'complete' || !currentEvent) {
+          try {
+            const parsed = JSON.parse(dataStr) as unknown
+            const { text, media } = extractGradioOutput(parsed, spaceUrl)
+            if (media.length > 0) latestMedia = media
+            if (text) latestRaw = text
+            if (text || media.length > 0) {
+              const split = splitThinkTags(latestRaw)
+              callbacks.onChunk(
+                split.content,
+                split.reasoning,
+                undefined,
+                latestMedia.length > 0 ? latestMedia : undefined,
+              )
+            }
+          } catch {
+            // ignore non-JSON heartbeat/progress frames
           }
-        } catch {
-          // ignore non-JSON heartbeat/progress frames
         }
       }
     }
+  } catch (err) {
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      const detail =
+        abortReason === 'max'
+          ? `exceeded max safety limit (${Math.round(maxTotalMs / 60_000)}m)`
+          : `stalled with no activity for ${Math.round(idleTimeoutMs / 60_000)}m`
+      throw new ProviderApiError(`Gradio Space "${spaceUrl}" ${detail}.`, 504)
+    }
+    throw err
+  } finally {
+    window.clearTimeout(idleTimer)
+    window.clearTimeout(maxTimer)
+    signal.removeEventListener('abort', onParentStreamAbort)
   }
 
   const finalPair = splitThinkTags(latestRaw)

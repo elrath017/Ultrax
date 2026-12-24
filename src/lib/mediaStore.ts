@@ -10,7 +10,7 @@ import {
 } from 'firebase/firestore'
 import { getFirebaseDb } from './firebase'
 import { generateId } from './id'
-import type { GeneratedMedia } from '../types/chat'
+import type { Attachment, GeneratedMedia } from '../types/chat'
 
 export interface PersistedMediaRecord {
   id: string
@@ -316,6 +316,80 @@ export async function persistGeneratedMediaList(
       mediaId,
       mimeType: compressed.mimeType,
       name: normalizedName,
+    })
+  }
+
+  return results
+}
+
+/**
+ * Persists user-attached images to IndexedDB and (when signed in) Firestore
+ * `users/{userId}/media/{mediaId}` so uploaded images survive refreshes and sync
+ * across devices just like generated images.
+ */
+export async function persistAttachmentList(
+  chatId: string,
+  attachments: Attachment[],
+  userId?: string | null,
+  onCloudUploadError?: (msg: string) => void,
+): Promise<Attachment[]> {
+  const results: Attachment[] = []
+
+  for (const att of attachments) {
+    if (att.kind !== 'image' || att.mediaId || !att.data) {
+      results.push(att)
+      continue
+    }
+
+    const compressed = await compressImageSource(att.data)
+    if (!compressed) {
+      results.push(att)
+      continue
+    }
+
+    const mediaId = generateId('attimg')
+    const ext =
+      compressed.mimeType === 'image/webp'
+        ? '.webp'
+        : compressed.mimeType === 'image/jpeg'
+          ? '.jpg'
+          : '.png'
+    const normalizedName = att.name
+      ? att.name.replace(/\.(png|jpe?g|webp|gif)$/i, '') + ext
+      : `${mediaId}${ext}`
+
+    const record: PersistedMediaRecord = {
+      id: mediaId,
+      chatId,
+      kind: 'image',
+      mimeType: compressed.mimeType,
+      data: compressed.data,
+      name: normalizedName,
+      width: compressed.width,
+      height: compressed.height,
+      createdAt: Date.now(),
+    }
+
+    await saveMediaLocally(record)
+    if (userId) {
+      let uploaded = await uploadMediaToCloud(userId, record)
+      if (!uploaded) {
+        await new Promise((r) => window.setTimeout(r, 1200))
+        uploaded = await uploadMediaToCloud(userId, record)
+      }
+      if (!uploaded) {
+        onCloudUploadError?.(
+          `Saved "${normalizedName}" on this device, but cloud sync failed.`,
+        )
+      }
+    }
+
+    results.push({
+      ...att,
+      name: normalizedName,
+      mimeType: compressed.mimeType,
+      data: '',
+      mediaId,
     })
   }
 

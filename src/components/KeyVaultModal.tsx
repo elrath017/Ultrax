@@ -271,7 +271,7 @@ export function KeyVaultModal({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[var(--ux-border)] px-5 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-red-600/15 text-red-400">
               <KeyRound className="h-4.5 w-4.5" />
             </div>
             <div>
@@ -303,7 +303,7 @@ export function KeyVaultModal({
                     Auto-encrypting & syncing changes to cloud vault
                   </div>
                 ) : vaultAutoSyncState === 'syncing' ? (
-                  <div className="inline-flex items-center gap-1.5 text-xs text-indigo-400">
+                  <div className="inline-flex items-center gap-1.5 text-xs text-red-400">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     Encrypting & syncing to cloud vault…
                   </div>
@@ -366,9 +366,9 @@ export function KeyVaultModal({
                         key={profile.id}
                         className={`rounded-2xl border p-4 transition ${
                           isActive
-                            ? 'border-indigo-500/50 bg-indigo-500/[0.06]'
+                            ? 'border-red-600/50 bg-red-600/[0.06]'
                             : profile.pinned
-                              ? 'border-indigo-500/30 bg-[var(--ux-bg)]/60'
+                              ? 'border-red-600/30 bg-[var(--ux-bg)]/60'
                               : 'border-[var(--ux-border)] bg-[var(--ux-bg)]/50'
                         } ${!profile.enabled ? 'opacity-60' : ''}`}
                       >
@@ -378,7 +378,7 @@ export function KeyVaultModal({
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-2">
                                 {profile.pinned && (
-                                  <Pin className="h-3 w-3 text-indigo-400 fill-indigo-400 shrink-0" />
+                                  <Pin className="h-3 w-3 text-red-400 fill-red-400 shrink-0" />
                                 )}
                                 <span className="truncate text-sm font-semibold text-[var(--ux-text)]">
                                   {profile.label}
@@ -398,7 +398,7 @@ export function KeyVaultModal({
                                   </span>
                                 )}
                                 {isActive && (
-                                  <span className="rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10px] font-semibold text-indigo-400">
+                                  <span className="rounded-full bg-red-600/20 px-2 py-0.5 text-[10px] font-semibold text-red-400">
                                     Active
                                   </span>
                                 )}
@@ -422,7 +422,7 @@ export function KeyVaultModal({
                               <button
                                 type="button"
                                 onClick={() => onSetActiveKey(profile.id)}
-                                className="rounded-lg bg-indigo-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-400 transition hover:bg-indigo-500 hover:text-white cursor-pointer"
+                                className="rounded-lg bg-red-600/15 px-2.5 py-1.5 text-[11px] font-semibold text-red-400 transition hover:bg-red-600 hover:text-white cursor-pointer"
                               >
                                 Use
                               </button>
@@ -475,8 +475,8 @@ export function KeyVaultModal({
                               onClick={() => onTogglePinKey(profile.id)}
                               className={`rounded-lg p-1.5 transition cursor-pointer ${
                                 profile.pinned
-                                  ? 'bg-indigo-500/15 text-indigo-400 hover:bg-indigo-500/25'
-                                  : 'text-[var(--ux-text-muted)] hover:bg-[var(--ux-surface-hover)] hover:text-indigo-400'
+                                  ? 'bg-red-600/15 text-red-400 hover:bg-red-600/25'
+                                  : 'text-[var(--ux-text-muted)] hover:bg-[var(--ux-surface-hover)] hover:text-red-400'
                               }`}
                               title={profile.pinned ? 'Unpin key' : 'Pin key to top'}
                             >
@@ -536,7 +536,7 @@ export function KeyVaultModal({
                     href={activePreset.getKeyUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-400 hover:text-indigo-300"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-red-400 hover:text-red-300"
                   >
                     Get {activePreset.shortName} key
                     <ExternalLink className="h-3 w-3" />
@@ -553,7 +553,7 @@ export function KeyVaultModal({
                         onClick={() => handleProviderChange(providerId)}
                         className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
                           selected
-                            ? 'border-indigo-500 bg-indigo-500/15 text-[var(--ux-text)]'
+                            ? 'border-red-600 bg-red-600/15 text-[var(--ux-text)]'
                             : 'border-[var(--ux-border)] bg-[var(--ux-bg)]/50 text-[var(--ux-text-secondary)] hover:border-[var(--ux-border-strong)] hover:text-[var(--ux-text)]'
                         }`}
                       >
@@ -595,7 +595,7 @@ export function KeyVaultModal({
                     value={form.label}
                     onChange={(e) => setForm((p) => ({ ...p, label: e.target.value }))}
                     placeholder="e.g., Gemini Free #1"
-                    className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] px-3.5 py-2 text-sm text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] px-3.5 py-2 text-sm text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                   />
                 </div>
 
@@ -610,7 +610,7 @@ export function KeyVaultModal({
                       onChange={(e) => setForm((p) => ({ ...p, apiKey: e.target.value }))}
                       placeholder={activePreset.keyPlaceholder}
                       autoComplete="off"
-                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] px-3.5 py-2 pr-10 text-sm font-mono text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] px-3.5 py-2 pr-10 text-sm font-mono text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                     />
                     <button
                       type="button"
@@ -707,7 +707,7 @@ export function KeyVaultModal({
                         onClick={() => setSpaceCategoryFilter(cat.id)}
                         className={`rounded-lg border px-2.5 py-1 text-[10px] font-semibold transition cursor-pointer ${
                           spaceCategoryFilter === cat.id
-                            ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
+                            ? 'border-red-600 bg-red-600/20 text-red-300'
                             : 'border-[var(--ux-border)] bg-[var(--ux-bg)] text-[var(--ux-text-muted)] hover:text-[var(--ux-text)]'
                         }`}
                       >
@@ -769,7 +769,7 @@ export function KeyVaultModal({
                     type="button"
                     onClick={handleFetchModels}
                     disabled={fetchingModels}
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-indigo-400 hover:bg-indigo-500/15 cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-red-400 hover:bg-red-600/15 cursor-pointer disabled:opacity-50"
                   >
                     {fetchingModels ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -785,7 +785,7 @@ export function KeyVaultModal({
                   value={form.defaultModel}
                   onChange={(e) => setForm((p) => ({ ...p, defaultModel: e.target.value }))}
                   placeholder="Enter or pick a model ID"
-                  className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] px-3.5 py-2 text-sm font-mono text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] px-3.5 py-2 text-sm font-mono text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                 />
                 <datalist id="ultrax-model-suggestions">
                   {Array.from(
@@ -812,7 +812,7 @@ export function KeyVaultModal({
                         onClick={() => setForm((p) => ({ ...p, defaultModel: id }))}
                         className={`rounded-lg border px-2 py-1 font-mono text-[10px] transition cursor-pointer ${
                           form.defaultModel === id
-                            ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
+                            ? 'border-red-600 bg-red-600/20 text-red-300'
                             : 'border-[var(--ux-border)] bg-[var(--ux-bg)]/60 text-[var(--ux-text-muted)] hover:text-[var(--ux-text)]'
                         }`}
                       >
@@ -839,7 +839,7 @@ export function KeyVaultModal({
                       ? 'owner/space-name or https://owner-space-name.hf.space'
                       : 'https://api.example.com/v1'
                   }
-                  className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] px-3.5 py-2 text-xs font-mono text-[var(--ux-text)] focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] px-3.5 py-2 text-xs font-mono text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
                 />
                 {form.providerId === 'inferway' && (
                   <p className="mt-1.5 text-[11px] leading-snug text-[var(--ux-text-muted)]">
@@ -877,7 +877,7 @@ export function KeyVaultModal({
                   type="checkbox"
                   checked={form.useProxy}
                   onChange={(e) => setForm((p) => ({ ...p, useProxy: e.target.checked }))}
-                  className="mt-0.5 accent-indigo-500"
+                  className="mt-0.5 accent-red-600"
                 />
                 <div className="text-xs">
                   <div className="font-medium text-[var(--ux-text)]">
@@ -934,7 +934,7 @@ export function KeyVaultModal({
               <button
                 type="button"
                 onClick={handleSave}
-                className="inline-flex items-center gap-1.5 rounded-xl ultrax-gradient-bg px-5 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-500/20 hover:brightness-110 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl ultrax-gradient-bg px-5 py-2 text-xs font-semibold text-white shadow-md shadow-red-600/20 hover:brightness-110 cursor-pointer"
               >
                 <Check className="h-3.5 w-3.5" />
                 {form.id ? 'Save Changes' : 'Save API Key'}
@@ -948,7 +948,7 @@ export function KeyVaultModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-xl bg-[var(--ux-surface-hover)] px-4 py-2 text-xs font-semibold text-[var(--ux-text)] hover:bg-indigo-500 hover:text-white transition cursor-pointer"
+                className="rounded-xl bg-[var(--ux-surface-hover)] px-4 py-2 text-xs font-semibold text-[var(--ux-text)] hover:bg-red-600 hover:text-white transition cursor-pointer"
               >
                 Done
               </button>

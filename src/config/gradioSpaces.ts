@@ -43,6 +43,43 @@ export const GRADIO_SPACES: GradioSpacePreset[] = [
   { label: 'Midnight Miqu 70B v1.5', space: 'lienjoylife/Midnight-Miqu-70B-v1.5', endpoint: '/chat', category: 'chat', hw: 'CPU', likes: 2 },
 
   // --- Image Generation Spaces (ZeroGPU, live-verified single-call endpoints) ---
+  // Qwen Image 2.1 Uncensored & top trending page-verified ZeroGPU Spaces
+  { label: 'Qwen Image 2.1 Uncensored (Poij)', space: 'Poij3012/Myspace', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 172 },
+  { label: 'Qwen Image 2.1 Uncensored LoRA', space: 'Daankular/qwen-image-2.1-uncensored-aio-loras', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 448 },
+  { label: 'Qwen Image 2.1 Uncensored v2', space: 'Anygork/qwen-image-2.1-uncensored-aio-loras-2', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 77 },
+  { label: 'Qwen Image 2.1 Uncensored (Alt)', space: 'apuapi2020/qwen-image-2.1-uncensored-aio-loras', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 62 },
+  { label: 'Qwen Image 2.1 Uncensored (Roh29)', space: 'Roh29/qwen-image-21-uncensored', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 61 },
+  { label: 'Qwen Image 2.1 Uncensored GGUF', space: 'enzoenzoe/qwen-image-2.1-uncensored-gguf2', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 28 },
+  { label: 'Qwen Image 2.1 Uncensored (Jax)', space: 'JaxK49/qwen-image-2.1-uncensored-aio-loras', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 25 },
+  { label: 'Qwen Image 2.1 Omni Uncensored', space: 'jamaltan32/qwen-image-21-uncensored-omni', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 19 },
+  { label: 'Qwen Image 2.1 Omni (Alt)', space: 'Jamesmiltonp/qwen-image-21-uncensored-omni', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 10 },
+  { label: 'Qwen Image 2.1 GGUF (Alt)', space: 'georgescott/qwen-image-2.1-uncensored-gguf', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 8 },
+  { label: 'Qwen Image 2.1 (Imgunc)', space: 'Oreneko7/Imgunc', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 4 },
+  { label: 'MiniMax H3 MysticXXX V5', space: 'baka999/MiniMax-H3-Image-MysticXXX-V5', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 93 },
+  { label: 'MiniMax H3 MysticXXX V5 Fast', space: 'baka999/MiniMax-H3-Image-MysticXXX-V5-Fast', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 11 },
+  { label: 'Noct-Q Uncensored Qwen-Image', space: 'reeky/noct-q-uncensored-demo', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 22 },
+  { label: 'Noct-Q Uncensored (Alt)', space: 'Jaydisdollar/noct-q-uncensored-qwen-image', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 2 },
+  { label: 'Lumen Image Studio Uncensored', space: 'Jps2399/lumen-image-studio-uncensored', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 2 },
+  { label: 'FLUX.1 Anime Uncensored', space: 'Anthonyasi/flux-anime-uncensored', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 2 },
+  { label: 'Illustrious ImageGem 14', space: 'lehehroi/illustrious_test', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 3 },
+  // Uncensored / Realism / Anime SDXL & Pony community fine-tunes
+  { label: 'WAI-NSFW Illustrious v14', space: 'Nech-C/waiNSFWIllustrious_v140', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 510 },
+  { label: 'WAI-NSFW Illustrious v12', space: 'opparco/waiNSFWIllustrious_v120', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 383 },
+  { label: 'WAI-NSFW (Menyu)', space: 'Menyu/wainsfw', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 313 },
+  { label: 'WAI-NSFW Illustrious SDXL', space: 'IbarakiDouji/WAI-NSFW-illustrious-SDXL', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 279 },
+  { label: 'RealVisXL V5 (Realistic)', space: 'seawolf2357/REALVISXL-V5', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 252 },
+  { label: 'PonyRealism (Uncensored)', space: 'gokaygokay/PonyRealism', endpoint: '/generate_image', category: 'image', hw: 'GPU', likes: 246 },
+  { label: 'EpicRealism XL (Photo)', space: 'nroggendorff/epicrealismxl', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 244 },
+  { label: 'Juggernaut XL (Photo)', space: 'artificialguybr/JUGGERNAUT-XL-FREE-DEMO', endpoint: '/run', category: 'image', hw: 'GPU', likes: 112 },
+  { label: 'Illustrious Pencil XL', space: 'Menyu/illustrious_pencil-XL', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 99 },
+  { label: 'Juggernaut X v10', space: 'Walmart-the-bag/Juggernaut-X-v10', endpoint: '/predict', category: 'image', hw: 'GPU', likes: 93 },
+  { label: 'NoobAI Animagine PonyNAI3', space: 'gokaygokay/NoobAI-Animagine-T-ponynai3', endpoint: '/generate_image', category: 'image', hw: 'GPU', likes: 85 },
+  { label: 'NSFW Adult (ZeroGPU)', space: 'properfool/nsfwadult', endpoint: '/generate_image', category: 'image', hw: 'GPU', likes: 85 },
+  { label: 'Adult NSFW Gen #1', space: 'alexander00001/Adult.NSFW.AI.Image.Generator.No.1', endpoint: '/on_generate', category: 'image', hw: 'GPU', likes: 72 },
+  { label: 'Z-Image 6B Pixel Space', space: 'multimodalart/z-image-6b-pixel-space', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 61 },
+  { label: 'Z-Image Turbo Realism', space: 'linoyts/Z-Image-Turbo-Realism', endpoint: '/generate_image', category: 'image', hw: 'GPU', likes: 47 },
+  { label: 'RealVisXL (ddosxd)', space: 'ddosxd/realvisxl', endpoint: '/run', category: 'image', hw: 'GPU', likes: 37 },
+  // General & ultra-fast ZeroGPU image models
   { label: 'FLUX.1 [schnell] (Fast)', space: 'black-forest-labs/FLUX.1-schnell', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 5187 },
   { label: 'Z-Image Turbo', space: 'Tongyi-MAI/Z-Image-Turbo', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 1950 },
   { label: 'FLUX.2 [dev]', space: 'black-forest-labs/FLUX.2-dev', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 1219 },
@@ -50,6 +87,7 @@ export const GRADIO_SPACES: GradioSpacePreset[] = [
   { label: 'FLUX.1 [dev]', space: 'black-forest-labs/FLUX.1-dev', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 9595 },
   { label: 'FLUX.1 Merged', space: 'multimodalart/FLUX.1-merged', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 542 },
   { label: 'SanaSprint (Fast)', space: 'Efficient-Large-Model/SanaSprint', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 421 },
+  { label: 'SDXL Lightning (4-step)', space: 'ByteDance/SDXL-Lightning', endpoint: '/generate_image', category: 'image', hw: 'GPU', likes: 312 },
   { label: 'Kwai Kolors', space: 'Kwai-Kolors/Kolors', endpoint: '/infer', category: 'image', hw: 'GPU', likes: 83 },
   { label: 'SDXL ZeroGPU', space: 'qiuzheli/sdxl-zerogpu', endpoint: '/generate', category: 'image', hw: 'GPU', likes: 0 },
 
@@ -76,8 +114,8 @@ export function detectGradioSpaceCategory(
 
   const hint = `${lowerUrl} ${endpoint.toLowerCase()}`
   if (/tts|speech|kokoro|chatterbox|voice|audio/.test(hint)) return 'tts'
-  if (/video|wan2|ltx-video|cogvideo|t2v/.test(hint)) return 'video'
-  if (/flux|sdxl|stable-diffusion|txt2img|image|z-image|kolors|sanasprint|sana/.test(hint)) return 'image'
+  if (/video|wan2|ltx-video|cogvideo|t2v|i2v/.test(hint)) return 'video'
+  if (/flux|sdxl|stable-diffusion|txt2img|image|z-image|kolors|sanasprint|sana|wai|nsfw|pony|illustrious|realvis|epicrealism|juggernaut|noobai|adult|myspace|imgunc|mystic|noct-q|lumen/.test(hint)) return 'image'
   return 'chat'
 }
 

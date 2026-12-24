@@ -15,14 +15,18 @@ export function UltraxLogo({ size = 'md', showText = true }: UltraxLogoProps) {
   return (
     <div className="inline-flex items-center gap-2.5 select-none">
       <div
-        className={`${dims} flex items-center justify-center rounded-[26%] bg-[#0F111A] ring-1 ring-white/10 shadow-md shadow-indigo-500/15 shrink-0`}
+        className={`${dims} flex items-center justify-center rounded-[26%] shadow-md shrink-0`}
+        style={{
+          backgroundColor: 'var(--ux-logo-bg)',
+          boxShadow: '0 0 0 1px var(--ux-logo-ring), 0 6px 18px rgba(var(--ux-accent-rgb), 0.22)',
+        }}
       >
         <svg viewBox="0 0 36 36" fill="none" className="h-full w-full" aria-hidden="true">
           <defs>
             <linearGradient id={gradId} x1="6" y1="6" x2="30" y2="30" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#6366F1" />
-              <stop offset="50%" stopColor="#A78BFA" />
-              <stop offset="100%" stopColor="#22D3EE" />
+              <stop offset="0%" stopColor="var(--ux-accent-from)" />
+              <stop offset="50%" stopColor="var(--ux-accent-via)" />
+              <stop offset="100%" stopColor="var(--ux-accent-to)" />
             </linearGradient>
           </defs>
 

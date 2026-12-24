@@ -1,8 +1,17 @@
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth'
+import {
+  isSignInWithEmailLink,
+  onAuthStateChanged,
+  sendSignInLinkToEmail,
+  signInWithEmailLink,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth'
 import {
   ArrowLeftRight,
   Download,
   Menu,
+  MessageSquareDashed,
   MessageSquarePlus,
   PanelLeftOpen,
   ShieldOff,
@@ -24,6 +33,11 @@ import {
   type GradioSpacePreset,
 } from './config/gradioSpaces'
 import { getProviderPreset } from './config/providers'
+import {
+  DEFAULT_DARK_THEME_ID,
+  DEFAULT_LIGHT_THEME_ID,
+  getThemePreset,
+} from './config/themes'
 import {
   fetchProviderModels,
   generateChatTitleWithGemma,
@@ -65,6 +79,7 @@ import { deriveChatTitle, formatTokenCount, generateId } from './lib/id'
 import {
   deleteChatMediaFromCloud,
   deleteChatMediaLocally,
+  persistAttachmentList,
   persistGeneratedMediaList,
 } from './lib/mediaStore'
 import {
@@ -105,6 +120,7 @@ import type {
   HandoffMode,
   ProviderId,
   SwitchContextMeta,
+  ThemeId,
   WebSearchConfig,
   WebSearchSource,
 } from './types/chat'
@@ -143,14 +159,18 @@ function getVaultFingerprint(
   })
 }
 
-function createEmptyConversation(activeKey?: ApiKeyProfile | null, model?: string): Conversation {
+function createTemporaryConversation(
+  activeKey?: ApiKeyProfile | null,
+  model?: string,
+): Conversation {
   const now = Date.now()
   return {
-    id: generateId('chat'),
-    title: 'New chat',
+    id: generateId('temp'),
+    title: 'Temporary chat',
     messages: [],
     systemPrompt: '',
     pinned: false,
+    temporary: true,
     createdAt: now,
     updatedAt: now,
     activeKeyProfileId: activeKey?.id,
@@ -165,6 +185,8 @@ export function App() {
   const [searchConfig, setSearchConfig] = useState<WebSearchConfig>(() => loadSearchConfig())
   const [helperGeminiKey, setHelperGeminiKey] = useState<string>(() => loadHelperGeminiKey())
   const [activeChatId, setActiveChatId] = useState<string | null>(() => loadActiveChatId())
+  const [isTemporaryMode, setIsTemporaryMode] = useState(false)
+  const [temporaryChat, setTemporaryChat] = useState<Conversation | null>(null)
   const [activeKeyId, setActiveKeyId] = useState<string | null>(() => loadActiveKeyId())
   const [activeModel, setActiveModel] = useState<string>('')
 
@@ -182,6 +204,7 @@ export function App() {
   const [remoteVaultMeta, setRemoteVaultMeta] = useState<EncryptedVaultBlob | null>(null)
   const [vaultHandle, setVaultHandle] = useState<UnlockedVaultHandle | null>(null)
   const [vaultSyncing, setVaultSyncing] = useState(false)
+  const [pendingMagicLinkUrl, setPendingMagicLinkUrl] = useState<string | null>(null)
   const [webSearchEnabled, setWebSearchEnabled] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [isGenerating, setIsGenerating] = useState(false)
@@ -196,6 +219,9 @@ export function App() {
   const initialVaultLoadDoneRef = useRef(false)
   const lastSyncedVaultFpRef = useRef<string | null>(null)
   const lastAppliedVaultCipherRef = useRef<string | null>(null)
+  const lastDarkThemeIdRef = useRef<ThemeId>(DEFAULT_DARK_THEME_ID)
+  const lastLightThemeIdRef = useRef<ThemeId>(DEFAULT_LIGHT_THEME_ID)
+  const lastPushedSettingsJsonRef = useRef<string | null>(null)
   const vaultHandleRef = useRef<UnlockedVaultHandle | null>(vaultHandle)
   vaultHandleRef.current = vaultHandle
   const isGeneratingRef = useRef<boolean>(isGenerating)
@@ -204,6 +230,8 @@ export function App() {
   activeKeyIdRef.current = activeKeyId
   const conversationsRef = useRef<Conversation[]>(conversations)
   conversationsRef.current = conversations
+  const temporaryChatRef = useRef<Conversation | null>(temporaryChat)
+  temporaryChatRef.current = temporaryChat
   const keyProfilesRef = useRef<ApiKeyProfile[]>(keyProfiles)
   keyProfilesRef.current = keyProfiles
   const searchConfigRef = useRef<WebSearchConfig>(searchConfig)
@@ -319,9 +347,10 @@ export function App() {
   }, [enabledKeys, activeKeyId])
 
   const activeConversation = useMemo(() => {
+    if (isTemporaryMode) return temporaryChat
     if (!activeChatId) return null
     return conversations.find((c) => c.id === activeChatId) ?? null
-  }, [conversations, activeChatId])
+  }, [isTemporaryMode, temporaryChat, conversations, activeChatId])
 
   const resolvedModel = activeModel || activeKey?.defaultModel || ''
 
@@ -337,15 +366,27 @@ export function App() {
     }, 2800)
   }, [])
 
-  // Sync theme class on <html>
+  const activeTheme = useMemo(
+    () => getThemePreset(settings.themeId, settings.theme),
+    [settings.themeId, settings.theme],
+  )
+
+  // Sync active theme palette, dark class, and mobile browser theme-color meta
   useEffect(() => {
     const root = document.documentElement
-    if (settings.theme === 'dark') {
+    root.setAttribute('data-theme', activeTheme.id)
+    if (activeTheme.mode === 'dark') {
       root.classList.add('dark')
+      lastDarkThemeIdRef.current = activeTheme.id
     } else {
       root.classList.remove('dark')
+      lastLightThemeIdRef.current = activeTheme.id
     }
-  }, [settings.theme])
+    const metaTheme = document.querySelector('meta[name="theme-color"]')
+    if (metaTheme) {
+      metaTheme.setAttribute('content', activeTheme.themeColor)
+    }
+  }, [activeTheme])
 
   // Persist to localStorage
   useEffect(() => {
@@ -375,6 +416,44 @@ export function App() {
   useEffect(() => {
     saveActiveKeyId(activeKey?.id ?? null)
   }, [activeKey])
+
+  // Complete passwordless Email Magic Link sign-in if the URL contains a Firebase sign-in link
+  useEffect(() => {
+    if (!isFirebaseConfigured) return
+    const auth = getFirebaseAuth()
+    if (!auth) return
+    const href = window.location.href
+    if (!isSignInWithEmailLink(auth, href)) return
+
+    let savedEmail = ''
+    try {
+      savedEmail = localStorage.getItem('ultrax_email_link_pending_v1') ?? ''
+    } catch {
+      savedEmail = ''
+    }
+
+    if (!savedEmail) {
+      // Opened the email link in a different browser/device — ask user to confirm their email
+      setPendingMagicLinkUrl(href)
+      setCloudModalOpen(true)
+      return
+    }
+
+    signInWithEmailLink(auth, savedEmail, href)
+      .then(() => {
+        try {
+          localStorage.removeItem('ultrax_email_link_pending_v1')
+        } catch {
+          // ignore
+        }
+        window.history.replaceState({}, document.title, window.location.pathname)
+        showToast('Signed in via magic link — syncing your Ultrax chats')
+      })
+      .catch((err) => {
+        setSyncError(err instanceof Error ? err.message : 'Magic link sign-in failed or expired.')
+        setCloudModalOpen(true)
+      })
+  }, [showToast])
 
   // Observe Firebase Auth state when configured
   useEffect(() => {
@@ -475,10 +554,11 @@ export function App() {
       setConversations((localChats) => {
         const merged = new Map<string, Conversation>()
         for (const lc of localChats) {
-          if (deletedIds.has(lc.id)) continue
+          if (deletedIds.has(lc.id) || lc.temporary || lc.messages.length === 0) continue
           merged.set(lc.id, lc)
         }
         for (const cc of cloudChats) {
+          if (cc.messages.length === 0) continue
           const existing = merged.get(cc.id)
           // Don't overwrite an actively streaming local chat
           if (existing?.messages.some((m) => m.isStreaming)) continue
@@ -510,7 +590,11 @@ export function App() {
     fetchCloudSettings(uid)
       .then((remoteSettings) => {
         if (remoteSettings) {
-          setSettings((prev) => ({ ...prev, ...remoteSettings }))
+          setSettings((prev) => {
+            const merged = { ...prev, ...remoteSettings }
+            lastPushedSettingsJsonRef.current = JSON.stringify(merged)
+            return merged
+          })
         }
       })
       .catch(() => {})
@@ -678,6 +762,26 @@ export function App() {
     return () => window.clearTimeout(timer)
   }, [keyProfiles, searchConfig, helperGeminiKey, cloudUser, vaultHandle])
 
+  // Debounced auto-push of settings (including selected theme) to Firestore
+  useEffect(() => {
+    if (!cloudUser || !initialCloudLoadDoneRef.current) return
+    const serialized = JSON.stringify(settings)
+    if (lastPushedSettingsJsonRef.current === null) {
+      lastPushedSettingsJsonRef.current = serialized
+      return
+    }
+    if (lastPushedSettingsJsonRef.current === serialized) return
+    const uid = cloudUser.uid
+    const timer = window.setTimeout(() => {
+      pushSettingsToCloud(uid, settings, cloudUser.email, cloudUser.displayName)
+        .then(() => {
+          lastPushedSettingsJsonRef.current = serialized
+        })
+        .catch(() => {})
+    }, 1000)
+    return () => window.clearTimeout(timer)
+  }, [settings, cloudUser])
+
   // Keep activeModel synced when activeKey changes initially
   useEffect(() => {
     if (activeKey && !activeModel) {
@@ -713,8 +817,14 @@ export function App() {
 
   const updateConversation = useCallback(
     (chatId: string, updater: (conv: Conversation) => Conversation) => {
+      if (temporaryChatRef.current && temporaryChatRef.current.id === chatId) {
+        setTemporaryChat((prev) => (prev && prev.id === chatId ? updater(prev) : prev))
+        return
+      }
       setConversations((prev) => {
-        const next = prev.map((c) => (c.id === chatId ? updater(c) : c))
+        const next = prev
+          .map((c) => (c.id === chatId ? updater(c) : c))
+          .filter((c) => !c.temporary)
         return next.sort((a, b) => {
           if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
           return b.updatedAt - a.updatedAt
@@ -730,19 +840,61 @@ export function App() {
       abortControllerRef.current = null
       setIsGenerating(false)
     }
-    const fresh = createEmptyConversation(activeKey, resolvedModel)
-    setConversations((prev) => [fresh, ...prev])
-    setActiveChatId(fresh.id)
+    // Exit temporary mode and discard any empty chats instead of adding a blank sidebar row
+    setIsTemporaryMode(false)
+    setTemporaryChat(null)
+    setConversations((prev) => prev.filter((c) => !c.temporary && c.messages.length > 0))
+    setActiveChatId(null)
     shouldAutoScrollRef.current = true
-  }, [activeKey, resolvedModel])
+  }, [])
+
+  const handleToggleTemporaryChat = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
+      setIsGenerating(false)
+    }
+    if (isTemporaryMode) {
+      setIsTemporaryMode(false)
+      setTemporaryChat(null)
+      setActiveChatId(null)
+      showToast('Temporary chat ended & discarded')
+    } else {
+      setConversations((prev) => prev.filter((c) => !c.temporary && c.messages.length > 0))
+      setActiveChatId(null)
+      setTemporaryChat(null)
+      setIsTemporaryMode(true)
+      shouldAutoScrollRef.current = true
+      showToast("Temporary chat ON — won't be saved or synced")
+    }
+  }, [isTemporaryMode, showToast])
 
   const handleSelectChat = useCallback(
     (id: string) => {
+      if (abortControllerRef.current && isTemporaryMode) {
+        abortControllerRef.current.abort()
+        abortControllerRef.current = null
+        setIsGenerating(false)
+      }
+      setIsTemporaryMode(false)
+      setTemporaryChat(null)
+      setConversations((prev) => prev.filter((c) => !c.temporary && c.messages.length > 0))
       setActiveChatId(id)
       const target = conversations.find((c) => c.id === id)
       if (target) {
-        if (target.activeKeyProfileId && enabledKeys.some((k) => k.id === target.activeKeyProfileId)) {
-          setActiveKeyId(target.activeKeyProfileId)
+        if (target.activeKeyProfileId) {
+          if (enabledKeys.some((k) => k.id === target.activeKeyProfileId)) {
+            setActiveKeyId(target.activeKeyProfileId)
+          } else if (target.activeKeyProfileId.startsWith('gradio_auto:')) {
+            // Legacy chat saved during old auto-switch: keep it on a Gradio profile instead of
+            // silently falling back to another provider key like Inferway/Gemini.
+            const fallbackGradio = enabledKeys.find((k) => k.providerId === 'gradio')
+            if (fallbackGradio) {
+              setActiveKeyId(fallbackGradio.id)
+              setActiveModel(fallbackGradio.defaultModel)
+              return
+            }
+          }
         }
         if (target.activeModel) {
           setActiveModel(target.activeModel)
@@ -750,7 +902,7 @@ export function App() {
       }
       shouldAutoScrollRef.current = true
     },
-    [conversations, enabledKeys],
+    [conversations, enabledKeys, isTemporaryMode],
   )
 
   const handleSelectKeyAndModel = useCallback(
@@ -996,11 +1148,13 @@ export function App() {
 
       updateConversation(convSnapshot.id, (c) => {
         const exists = c.messages.some((m) => m.id === assistantMsgId)
+        const shouldPersistKeyRef = !targetKey.id.startsWith('gradio_auto:')
         return {
           ...c,
           updatedAt: Date.now(),
-          activeKeyProfileId: targetKey.id,
-          activeModel: targetModel,
+          ...(shouldPersistKeyRef
+            ? { activeKeyProfileId: targetKey.id, activeModel: targetModel }
+            : {}),
           messages: exists
             ? c.messages.map((m) => (m.id === assistantMsgId ? placeholder : m))
             : [...c.messages, placeholder],
@@ -1167,14 +1321,17 @@ export function App() {
           },
         })
 
+        // Keep temporary chat media strictly in memory (never write to IndexedDB or Firestore)
         const finalMedia =
           result.media && result.media.length > 0
-            ? await persistGeneratedMediaList(
-                convSnapshot.id,
-                result.media,
-                cloudUser?.uid ?? null,
-                (errMsg) => showToast(errMsg),
-              )
+            ? convSnapshot.temporary
+              ? result.media
+              : await persistGeneratedMediaList(
+                  convSnapshot.id,
+                  result.media,
+                  cloudUser?.uid ?? null,
+                  (errMsg) => showToast(errMsg),
+                )
             : undefined
 
         const isTurnUncensored =
@@ -1211,8 +1368,9 @@ export function App() {
 
         // Generate a concise smart title using dedicated helper Gemini key first,
         // falling back to any available Gemini key from the API key list.
+        // Skip auto-naming for temporary chats (not persisted).
         const userTurns = convSnapshot.messages.filter((m) => m.role === 'user')
-        if (userTurns.length === 1 && userTurns[0].content.trim()) {
+        if (!convSnapshot.temporary && userTurns.length === 1 && userTurns[0].content.trim()) {
           const geminiKey = resolveHelperGeminiProfile(targetKey)
 
           if (geminiKey) {
@@ -1261,72 +1419,18 @@ export function App() {
           ),
         )
 
-        // Automatic fallback switching for Gradio Spaces (sleep / error / timeout / 429 / empty)
-        // Strictly stays within the same category (Chat->Chat, Image->Image, Video->Video, TTS->TTS)
-        // and NEVER sends a private non-Gradio chat to a public third-party Gradio Space.
+        // Never auto-switch when using HF Gradio Spaces — stay strictly on the user's selected
+        // Space and key until they manually change it.
         const nextTried = [...triedKeyIds, targetKey.id]
-        if (targetKey.providerId === 'gradio' && nextTried.length <= 4) {
-          const category = detectGradioSpaceCategory(targetKey.baseUrl, targetModel)
-          const triedSpaceUrls = new Set(
-            nextTried
-              .map((id) => {
-                if (id.startsWith('gradio_auto:')) return id.slice('gradio_auto:'.length)
-                return keyProfiles.find((k) => k.id === id)?.baseUrl ?? ''
-              })
-              .filter(Boolean)
-              .map((s) => s.trim().toLowerCase()),
-          )
-
-          // 1) Try another enabled user-added Gradio profile in the same category
-          const altUserGradio = enabledKeys.find(
-            (k) =>
-              k.providerId === 'gradio' &&
-              !nextTried.includes(k.id) &&
-              !triedSpaceUrls.has(k.baseUrl.trim().toLowerCase()) &&
-              detectGradioSpaceCategory(k.baseUrl, k.defaultModel) === category,
-          )
-          if (altUserGradio) {
-            showToast(`${targetKey.label} failed — switching to ${altUserGradio.label}…`)
-            await runGeneration(
-              convSnapshot,
-              altUserGradio,
-              altUserGradio.defaultModel,
-              assistantMsgId,
-              nextTried,
-            )
-            return
-          }
-
-          // 2) Otherwise rotate through the curated Gradio Space pool in the same category
-          const nextPreset = getGradioFallbackPresets(category, Array.from(triedSpaceUrls))[0]
-          if (nextPreset) {
-            const syntheticKey: ApiKeyProfile = {
-              id: `gradio_auto:${nextPreset.space}`,
-              label: nextPreset.label,
-              providerId: 'gradio',
-              apiKey: targetKey.apiKey, // reuse optional HF token if user supplied one
-              baseUrl: nextPreset.space,
-              defaultModel: nextPreset.endpoint,
-              customModels: [],
-              enabled: true,
-              useProxy: targetKey.useProxy,
-              createdAt: Date.now(),
-            }
-            showToast(`${targetKey.label} unavailable — auto-switching to ${nextPreset.label}…`)
-            await runGeneration(
-              convSnapshot,
-              syntheticKey,
-              nextPreset.endpoint,
-              assistantMsgId,
-              nextTried,
-            )
-            return
-          }
-        }
 
         // Auto-fallback to next enabled key if rate-limited!
-        // Never fall back from an image generation model to a text-only chat model.
-        if (isRateLimit && !isImageGen && settings.autoFallbackOnRateLimit) {
+        // Never fall back from an HF Gradio Space or an image generation model to another API key.
+        if (
+          isRateLimit &&
+          targetKey.providerId !== 'gradio' &&
+          !isImageGen &&
+          settings.autoFallbackOnRateLimit
+        ) {
           const fallback = getNextFallbackKey(nextTried)
           if (fallback) {
             showToast(
@@ -1376,16 +1480,33 @@ export function App() {
         return
       }
       const now = Date.now()
+      const isUserTurnUncensored =
+        Boolean(activeConversation?.uncensored) ||
+        isUncensoredProfileOrModel(activeKey, resolvedModel)
       const userMsg: ChatMessage = {
         id: generateId('msg'),
         role: 'user',
         content,
         attachments: attachments.length > 0 ? attachments : undefined,
         timestamp: now,
+        uncensored: isUserTurnUncensored || undefined,
       }
 
       let targetConv: Conversation
-      if (activeConversation) {
+      if (isTemporaryMode) {
+        const base = temporaryChat ?? createTemporaryConversation(activeKey, resolvedModel)
+        targetConv = {
+          ...base,
+          title: 'Temporary chat',
+          temporary: true,
+          messages: [...base.messages, userMsg],
+          updatedAt: now,
+          activeKeyProfileId: activeKey.id,
+          activeModel: resolvedModel,
+        }
+        temporaryChatRef.current = targetConv
+        setTemporaryChat(targetConv)
+      } else if (activeConversation) {
         targetConv = {
           ...activeConversation,
           title:
@@ -1399,7 +1520,7 @@ export function App() {
         }
         setConversations((prev) => [
           targetConv,
-          ...prev.filter((c) => c.id !== targetConv.id),
+          ...prev.filter((c) => c.id !== targetConv.id && c.messages.length > 0),
         ])
       } else {
         targetConv = {
@@ -1413,14 +1534,41 @@ export function App() {
           activeKeyProfileId: activeKey.id,
           activeModel: resolvedModel,
         }
-        setConversations((prev) => [targetConv, ...prev])
+        setConversations((prev) => [
+          targetConv,
+          ...prev.filter((c) => !c.temporary && c.messages.length > 0),
+        ])
         setActiveChatId(targetConv.id)
       }
 
       const assistantMsgId = generateId('msg')
-      await runGeneration(targetConv, activeKey, resolvedModel, assistantMsgId)
+      const genPromise = runGeneration(targetConv, activeKey, resolvedModel, assistantMsgId)
+
+      // Persist user-attached images to IndexedDB + Firestore for non-temporary chats
+      // while keeping full data URLs in memory for the active request.
+      if (!targetConv.temporary && attachments.some((a) => a.kind === 'image' && a.data)) {
+        const chatId = targetConv.id
+        const msgId = userMsg.id
+        const persistPromise = persistAttachmentList(
+          chatId,
+          attachments,
+          cloudUser?.uid ?? null,
+          (errMsg) => showToast(errMsg),
+        ).then((persisted) => {
+          updateConversation(chatId, (c) => ({
+            ...c,
+            updatedAt: Date.now(),
+            messages: c.messages.map((m) =>
+              m.id === msgId ? { ...m, attachments: persisted } : m,
+            ),
+          }))
+        })
+        await Promise.all([genPromise, persistPromise])
+      } else {
+        await genPromise
+      }
     },
-    [activeKey, activeConversation, resolvedModel, runGeneration],
+    [activeKey, activeConversation, isTemporaryMode, temporaryChat, resolvedModel, cloudUser, runGeneration, updateConversation, showToast],
   )
 
   const handleStop = useCallback(() => {
@@ -1443,7 +1591,12 @@ export function App() {
         messages: truncated,
         updatedAt: Date.now(),
       }
-      setConversations((prev) => [updatedConv, ...prev.filter((c) => c.id !== updatedConv.id)])
+      if (updatedConv.temporary) {
+        temporaryChatRef.current = updatedConv
+        setTemporaryChat(updatedConv)
+      } else {
+        setConversations((prev) => [updatedConv, ...prev.filter((c) => c.id !== updatedConv.id)])
+      }
       await runGeneration(updatedConv, activeKey, resolvedModel, generateId('msg'))
     },
     [activeConversation, activeKey, isGenerating, resolvedModel, runGeneration],
@@ -1496,12 +1649,32 @@ export function App() {
   const handleDeleteMessage = useCallback(
     (messageId: string) => {
       if (!activeConversation) return
+      const remaining = activeConversation.messages.filter((m) => m.id !== messageId)
+      if (remaining.length === 0) {
+        if (activeConversation.temporary) {
+          temporaryChatRef.current = null
+          setTemporaryChat(null)
+        } else {
+          const id = activeConversation.id
+          setConversations((prev) => prev.filter((c) => c.id !== id))
+          lastPushedMapRef.current.delete(id)
+          knownSyncedIdsRef.current.delete(id)
+          if (cloudUser) {
+            saveSyncedChatIds(cloudUser.uid, knownSyncedIdsRef.current)
+            deleteConversationFromCloud(cloudUser.uid, id).catch(() => {})
+            deleteChatMediaFromCloud(cloudUser.uid, id).catch(() => {})
+          }
+          void deleteChatMediaLocally(id)
+          setActiveChatId(null)
+        }
+        return
+      }
       updateConversation(activeConversation.id, (c) => ({
         ...c,
-        messages: c.messages.filter((m) => m.id !== messageId),
+        messages: remaining,
       }))
     },
-    [activeConversation, updateConversation],
+    [activeConversation, cloudUser, updateConversation],
   )
 
   const handleDeleteChat = useCallback(
@@ -1528,6 +1701,71 @@ export function App() {
     await signInWithPopup(auth, createGoogleProvider())
     showToast('Signed in — syncing your Ultrax chats')
   }, [showToast])
+
+  const formatAuthError = (err: unknown): string => {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : ''
+    if (code === 'auth/operation-not-allowed') {
+      return 'Enable Email link (passwordless sign-in) in Firebase Console → Authentication → Sign-in method → Email/Password first.'
+    }
+    if (code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri') {
+      return 'Add this domain under Firebase Console → Authentication → Settings → Authorized domains.'
+    }
+    if (code === 'auth/invalid-action-code' || code === 'auth/expired-action-code') {
+      return 'This magic link has expired or was already used. Request a fresh link.'
+    }
+    if (code === 'auth/too-many-requests') {
+      return 'Too many attempts. Please wait a moment and try again.'
+    }
+    if (code === 'auth/invalid-email') {
+      return 'Please enter a valid email address.'
+    }
+    return err instanceof Error ? err.message : 'Authentication failed.'
+  }
+
+  const handleSendMagicLink = useCallback(async (email: string) => {
+    const auth = getFirebaseAuth()
+    if (!auth) throw new Error('Firebase is not configured yet.')
+    const trimmed = email.trim()
+    if (!trimmed) throw new Error('Enter your email address.')
+    try {
+      await sendSignInLinkToEmail(auth, trimmed, {
+        url: window.location.origin,
+        handleCodeInApp: true,
+      })
+      try {
+        localStorage.setItem('ultrax_email_link_pending_v1', trimmed)
+      } catch {
+        // ignore storage failure
+      }
+    } catch (err) {
+      throw new Error(formatAuthError(err))
+    }
+  }, [])
+
+  const handleCompleteMagicLink = useCallback(
+    async (email: string) => {
+      const auth = getFirebaseAuth()
+      if (!auth) throw new Error('Firebase is not configured yet.')
+      const linkUrl = pendingMagicLinkUrl ?? window.location.href
+      const trimmed = email.trim()
+      if (!trimmed) throw new Error('Enter the email address you requested the link for.')
+      try {
+        await signInWithEmailLink(auth, trimmed, linkUrl)
+        try {
+          localStorage.removeItem('ultrax_email_link_pending_v1')
+        } catch {
+          // ignore
+        }
+        setPendingMagicLinkUrl(null)
+        window.history.replaceState({}, document.title, window.location.pathname)
+        showToast('Signed in via magic link — syncing your Ultrax chats')
+      } catch (err) {
+        throw new Error(formatAuthError(err))
+      }
+    },
+    [pendingMagicLinkUrl, showToast],
+  )
 
   const handleSignOutCloud = useCallback(async () => {
     const auth = getFirebaseAuth()
@@ -1724,11 +1962,14 @@ export function App() {
         conversations={conversations}
         activeChatId={activeChatId}
         isOpen={sidebarOpen}
-        theme={settings.theme}
+        theme={activeTheme.mode}
+        themeId={activeTheme.id}
         enabledKeyCount={enabledKeys.length}
         cloudUserEmail={cloudUser?.email ?? null}
+        isTemporaryMode={isTemporaryMode}
         onCloseMobile={() => setSidebarOpen(false)}
         onNewChat={handleNewChat}
+        onToggleTemporaryChat={handleToggleTemporaryChat}
         onSelectChat={handleSelectChat}
         onRenameChat={(id, title) =>
           updateConversation(id, (c) => ({ ...c, title, updatedAt: Date.now() }))
@@ -1736,6 +1977,25 @@ export function App() {
         onTogglePin={(id) =>
           updateConversation(id, (c) => ({ ...c, pinned: !c.pinned, updatedAt: Date.now() }))
         }
+        onToggleArchive={(id) => {
+          const target = conversations.find((c) => c.id === id)
+          if (!target) return
+          const nextArchived = !target.archived
+          updateConversation(id, (c) => ({
+            ...c,
+            archived: nextArchived,
+            pinned: nextArchived ? false : c.pinned,
+            updatedAt: Date.now(),
+          }))
+          if (nextArchived && activeChatId === id) {
+            setActiveChatId(null)
+          }
+          showToast(
+            nextArchived
+              ? 'Chat archived — view it under Archived chats'
+              : 'Chat restored from archive',
+          )
+        }}
         onExportChat={handleExportChat}
         onDeleteChat={handleDeleteChat}
         onOpenKeyVault={() => {
@@ -1744,16 +2004,24 @@ export function App() {
         }}
         onOpenCloudSync={() => setCloudModalOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
-        onToggleTheme={() =>
-          setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))
-        }
+        onSelectTheme={(nextThemeId) => {
+          const preset = getThemePreset(nextThemeId)
+          setSettings((s) => ({ ...s, theme: preset.mode, themeId: preset.id }))
+          showToast(`Theme: ${preset.name}`)
+        }}
+        onToggleTheme={() => {
+          const targetId =
+            activeTheme.mode === 'dark' ? lastLightThemeIdRef.current : lastDarkThemeIdRef.current
+          const preset = getThemePreset(targetId)
+          setSettings((s) => ({ ...s, theme: preset.mode, themeId: preset.id }))
+        }}
       />
 
       {/* Main chat pane */}
-      <main className="relative flex min-w-0 flex-1 flex-col">
+      <main className="ultrax-ambient-bg relative flex min-w-0 flex-1 flex-col">
         {/* Top bar (blur sits on child layer so fixed mobile popovers stay viewport-anchored) */}
         <header className="relative z-20 flex min-h-14 shrink-0 items-center justify-between gap-1.5 sm:gap-2 border-b border-[var(--ux-border)] px-2 sm:px-4 pt-[env(safe-area-inset-top)]">
-          <div className="pointer-events-none absolute inset-0 -z-10 bg-[var(--ux-bg)]/88 backdrop-blur-md" />
+          <div className="pointer-events-none absolute inset-0 -z-10 bg-[var(--ux-bg)]/65 backdrop-blur-md" />
           <div className="flex flex-1 items-center gap-1.5 sm:gap-2 min-w-0">
             <button
               type="button"
@@ -1789,6 +2057,29 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            {/* Temporary chat toggle (icon-only on mobile, label on sm+) */}
+            <button
+              type="button"
+              onClick={handleToggleTemporaryChat}
+              className={`inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border text-xs font-medium transition cursor-pointer shrink-0 ${
+                isTemporaryMode
+                  ? 'border-dashed border-red-500 bg-red-600/18 text-red-300 shadow-xs shadow-red-900/30'
+                  : 'border-[var(--ux-border)] bg-[var(--ux-surface)] text-[var(--ux-text-muted)] hover:border-red-600/40 hover:text-red-400'
+              }`}
+              title={
+                isTemporaryMode
+                  ? 'Temporary chat active — click to end & discard'
+                  : 'Start temporary chat (not saved to history or cloud)'
+              }
+              aria-label={isTemporaryMode ? 'End temporary chat' : 'Start temporary chat'}
+              aria-pressed={isTemporaryMode}
+            >
+              <MessageSquareDashed className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">
+                {isTemporaryMode ? 'Temporary' : 'Temp'}
+              </span>
+            </button>
+
             {/* Active Uncensored bypass indicator (icon-only on mobile, label on md+) */}
             {(activeConversation?.uncensored ||
               isUncensoredProfileOrModel(activeKey, resolvedModel)) && (
@@ -1808,14 +2099,14 @@ export function App() {
             <button
               type="button"
               onClick={() => setInspectorOpen(true)}
-              className="inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] text-xs font-medium text-[var(--ux-text-secondary)] transition hover:border-indigo-500/40 hover:text-[var(--ux-text)] cursor-pointer shrink-0"
+              className="inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] text-xs font-medium text-[var(--ux-text-secondary)] transition hover:border-red-600/40 hover:text-[var(--ux-text)] cursor-pointer shrink-0"
               title="Inspect transferred context & system prompt"
               aria-label="Inspect context handoff"
             >
-              <ArrowLeftRight className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+              <ArrowLeftRight className="h-3.5 w-3.5 text-red-400 shrink-0" />
               <span className="hidden sm:inline">Context</span>
               {contextStats && contextStats.totalCount > 0 && (
-                <span className="hidden sm:inline rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-400">
+                <span className="hidden sm:inline rounded bg-red-600/15 px-1.5 py-0.5 font-mono text-[10px] text-red-400">
                   {contextStats.includedCount} · ~{formatTokenCount(contextStats.estimatedTokens)}
                 </span>
               )}
@@ -1854,6 +2145,7 @@ export function App() {
           {!activeConversation || activeConversation.messages.length === 0 ? (
             <WelcomeScreen
               hasKeys={enabledKeys.length > 0}
+              isTemporaryMode={isTemporaryMode}
               onQuickPrompt={(prompt) => handleSend(prompt, [])}
               onOpenKeyVault={(providerId) => {
                 setKeyVaultPreselect(providerId)
@@ -1862,6 +2154,23 @@ export function App() {
             />
           ) : (
             <div className="mx-auto w-full max-w-3xl flex-1 px-4 sm:px-6 py-6 space-y-6">
+              {isTemporaryMode && (
+                <div className="flex items-center justify-between gap-2 rounded-2xl border border-dashed border-red-500/40 bg-red-600/10 px-3.5 py-2 text-[11px] text-red-200/90">
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <MessageSquareDashed className="h-3.5 w-3.5 text-red-400 shrink-0" />
+                    <span className="truncate">
+                      Temporary chat — not saved locally or synced to cloud
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleToggleTemporaryChat}
+                    className="rounded-lg bg-red-600/20 px-2 py-0.5 text-[10.5px] font-semibold text-red-300 hover:bg-red-600 hover:text-white transition cursor-pointer shrink-0"
+                  >
+                    End
+                  </button>
+                </div>
+              )}
               {activeConversation.messages.map((msg) => {
                 const msgProfile = msg.keyProfileId
                   ? keyProfiles.find((k) => k.id === msg.keyProfileId) ?? null
@@ -1869,6 +2178,7 @@ export function App() {
                 const shouldBlurImages =
                   Boolean(activeConversation.uncensored) ||
                   Boolean(msg.uncensored) ||
+                  (msg.role === 'user' && isUncensoredProfileOrModel(activeKey, resolvedModel)) ||
                   msg.providerId === 'inferway' ||
                   msg.providerId === 'gradio' ||
                   Boolean(msgProfile?.uncensored) ||
@@ -1910,6 +2220,7 @@ export function App() {
           webSearchEnabled={webSearchEnabled}
           isGenerating={isGenerating}
           hasMessages={Boolean(activeConversation?.messages.length)}
+          isTemporaryMode={isTemporaryMode}
           onSend={handleSend}
           onSelectModel={handleSelectKeyAndModel}
           onSwitchGradioSpace={handleSwitchGradioSpace}
@@ -1932,7 +2243,7 @@ export function App() {
 
         {/* Floating toast notification */}
         {toast && (
-          <div className="pointer-events-none fixed bottom-28 left-1/2 z-50 -translate-x-1/2 rounded-full border border-indigo-500/35 bg-[var(--ux-surface-elevated)] px-4 py-2 text-xs font-medium text-[var(--ux-text)] shadow-xl ultrax-animate-in">
+          <div className="pointer-events-none fixed bottom-28 left-1/2 z-50 -translate-x-1/2 rounded-full border border-red-600/35 bg-[var(--ux-surface-elevated)] px-4 py-2 text-xs font-medium text-[var(--ux-text)] shadow-xl ultrax-animate-in">
             {toast}
           </div>
         )}
@@ -2039,6 +2350,9 @@ export function App() {
         localChatCount={conversations.length}
         onClose={() => setCloudModalOpen(false)}
         onSignInGoogle={handleSignInGoogle}
+        awaitingMagicLinkEmail={Boolean(pendingMagicLinkUrl)}
+        onSendMagicLink={handleSendMagicLink}
+        onCompleteMagicLink={handleCompleteMagicLink}
         onSignOut={handleSignOutCloud}
         onPushAllChats={handlePushAllChats}
         onReplaceLocalWithCloud={handleReplaceLocalWithCloud}

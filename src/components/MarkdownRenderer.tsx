@@ -220,7 +220,7 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
     <div className="my-3.5 overflow-hidden rounded-xl border border-white/10 bg-[var(--ux-code-bg)] shadow-sm">
       <div className="flex items-center justify-between border-b border-white/10 bg-white/[0.04] px-3.5 py-2">
         <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
-          <Terminal className="h-3.5 w-3.5 text-indigo-400" />
+          <Terminal className="h-3.5 w-3.5 text-red-400" />
           <span className="font-mono lowercase">{language}</span>
         </div>
         <button
@@ -269,7 +269,7 @@ function CopyableBlockquote({ children }: { children?: ReactNode }) {
   }
 
   return (
-    <div className="group my-3.5 overflow-hidden rounded-r-xl border-l-[3px] border-indigo-500 bg-indigo-500/[0.06]">
+    <div className="group my-3.5 overflow-hidden rounded-r-xl border-l-[3px] border-red-600 bg-red-600/[0.06]">
       <div className="flex items-center justify-between border-b border-[var(--ux-border)] px-3.5 py-1.5">
         <span className="text-[11px] font-medium text-[var(--ux-text-muted)]">
           {isPromptQuote ? 'Prompt' : 'Quote'}
@@ -277,7 +277,7 @@ function CopyableBlockquote({ children }: { children?: ReactNode }) {
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--ux-text-secondary)] transition hover:bg-indigo-500/15 hover:text-[var(--ux-text)] cursor-pointer"
+          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--ux-text-secondary)] transition hover:bg-red-600/15 hover:text-[var(--ux-text)] cursor-pointer"
           title={isPromptQuote ? 'Copy prompt text (without "Prompt:" label)' : 'Copy text'}
         >
           {copied ? (

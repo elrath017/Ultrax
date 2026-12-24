@@ -21,9 +21,211 @@ import { createPortal } from 'react-dom'
 import { getProviderPreset } from '../config/providers'
 import { formatTokenCount } from '../lib/id'
 import { resolvePersistedImageUrl } from '../lib/mediaStore'
-import type { ChatMessage, GeneratedMedia } from '../types/chat'
+import type { Attachment, ChatMessage, GeneratedMedia } from '../types/chat'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ProviderBadge } from './ProviderBadge'
+
+function PersistedAttachmentImage({
+  att,
+  cloudUserId,
+  defaultBlurred = false,
+}: {
+  att: Attachment
+  cloudUserId?: string | null
+  defaultBlurred?: boolean
+}) {
+  const [resolvedUrl, setResolvedUrl] = useState<string>(
+    att.mediaId ? (att.data || '') : att.data,
+  )
+  const [loading, setLoading] = useState<boolean>(Boolean(att.mediaId && !att.data))
+  const [revealed, setRevealed] = useState<boolean>(!defaultBlurred)
+  const [fullscreen, setFullscreen] = useState<boolean>(false)
+
+  useEffect(() => {
+    setRevealed(!defaultBlurred)
+  }, [defaultBlurred])
+
+  useEffect(() => {
+    if (!fullscreen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFullscreen(false)
+    }
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [fullscreen])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!att.mediaId) {
+      setResolvedUrl(att.data)
+      setLoading(false)
+      return
+    }
+    if (att.data) {
+      setResolvedUrl(att.data)
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    resolvePersistedImageUrl(
+      {
+        kind: 'image',
+        url: att.data,
+        mediaId: att.mediaId,
+        mimeType: att.mimeType,
+        name: att.name,
+      },
+      cloudUserId,
+    )
+      .then((url) => {
+        if (!cancelled) {
+          setResolvedUrl(url)
+          setLoading(false)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setResolvedUrl('')
+          setLoading(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [att, cloudUserId])
+
+  if (loading) {
+    return (
+      <div className="h-28 w-28 animate-pulse rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface-hover)]" />
+    )
+  }
+
+  if (!resolvedUrl) {
+    return (
+      <div className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-2.5 py-2 text-[11px] text-[var(--ux-text-muted)]">
+        <FileText className="h-3.5 w-3.5 shrink-0" />
+        <span className="max-w-[160px] truncate">{att.name || 'Attached image'}</span>
+      </div>
+    )
+  }
+
+  const isDataUrl = resolvedUrl.startsWith('data:')
+  const isBlurred = defaultBlurred && !revealed
+  return (
+    <>
+      <div className="relative overflow-hidden rounded-xl border border-[var(--ux-border-strong)] bg-black/20 shadow-sm">
+        {isBlurred ? (
+          <button
+            type="button"
+            onClick={() => setRevealed(true)}
+            className="group relative block cursor-pointer focus:outline-none"
+            aria-label="Reveal blurred uncensored attachment"
+            title="Click to reveal"
+          >
+            <img
+              src={resolvedUrl}
+              alt="Blurred attachment — click to reveal"
+              className="h-28 w-auto min-w-[128px] max-w-[220px] object-cover blur-2xl scale-110 select-none pointer-events-none transition-[filter,transform] duration-300"
+            />
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/40 p-2 text-center">
+              <span className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-black/70 px-2.5 py-1 text-[10.5px] font-semibold text-white backdrop-blur-xs transition group-hover:scale-105">
+                <Eye className="h-3 w-3 text-amber-400" />
+                Reveal
+              </span>
+            </div>
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => setFullscreen(true)}
+              className="group relative block cursor-zoom-in focus:outline-none"
+              title="Click to view full screen"
+              aria-label={`View ${att.name || 'attached image'} full screen`}
+            >
+              <img
+                src={resolvedUrl}
+                alt={att.name}
+                className="h-28 w-auto max-w-[220px] object-cover transition-[filter,transform] duration-300"
+              />
+              <span className="pointer-events-none absolute right-1.5 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md bg-black/55 text-white opacity-0 backdrop-blur-xs transition group-hover:opacity-100">
+                <Maximize2 className="h-3 w-3" />
+              </span>
+            </button>
+            {defaultBlurred && (
+              <button
+                type="button"
+                onClick={() => setRevealed(false)}
+                className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[9.5px] font-medium text-amber-300 backdrop-blur-xs hover:bg-black/85 cursor-pointer"
+                title="Blur image for privacy"
+                aria-label="Blur image"
+              >
+                <EyeOff className="h-2.5 w-2.5" />
+                Hide
+              </button>
+            )}
+          </>
+        )}
+      </div>
+
+      {fullscreen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] flex flex-col bg-black/92 backdrop-blur-sm ultrax-animate-in"
+            role="dialog"
+            aria-modal="true"
+            aria-label={att.name || 'Full screen attached image'}
+            onClick={() => setFullscreen(false)}
+          >
+            <div
+              className="flex items-center justify-between gap-3 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 text-white/90"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <span className="truncate text-xs sm:text-sm font-medium">
+                {att.name || 'Attached image'}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={resolvedUrl}
+                  download={isDataUrl ? (att.name || 'ultrax-attachment.webp') : undefined}
+                  target={isDataUrl ? undefined : '_blank'}
+                  rel={isDataUrl ? undefined : 'noopener noreferrer'}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20 transition"
+                >
+                  {isDataUrl ? 'Download' : 'Open original'}
+                  {!isDataUrl && <ExternalLink className="h-3 w-3" />}
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setFullscreen(false)}
+                  className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 transition cursor-pointer"
+                  aria-label="Close full screen viewer"
+                >
+                  <X className="h-4.5 w-4.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-1 min-h-0 items-center justify-center px-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <img
+                src={resolvedUrl}
+                alt={att.name || 'Attached image'}
+                onClick={(e) => e.stopPropagation()}
+                className="max-h-[86dvh] max-w-[95vw] rounded-xl object-contain shadow-2xl"
+              />
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  )
+}
 
 function PersistedImageCard({
   item,
@@ -183,7 +385,7 @@ function PersistedImageCard({
             download={isDataUrl ? (item.name || 'ultrax-image.webp') : undefined}
             target={isDataUrl ? undefined : '_blank'}
             rel={isDataUrl ? undefined : 'noopener noreferrer'}
-            className="text-indigo-400 hover:underline shrink-0"
+            className="text-red-400 hover:underline shrink-0"
           >
             {isDataUrl ? 'Download' : 'Open'}
           </a>
@@ -300,14 +502,14 @@ export function ChatMessageItem({
       {/* Context handoff divider when user switched API key or model */}
       {showContextDivider && message.switchMeta && (
         <div className="flex items-center gap-3 py-1">
-          <div className="h-px flex-1 bg-gradient-to-r from-transparent via-indigo-500/35 to-indigo-500/35" />
+          <div className="h-px flex-1 bg-gradient-to-r from-transparent via-red-600/35 to-red-600/35" />
           <button
             type="button"
             onClick={onInspectContext}
-            className="group inline-flex items-center gap-2 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-[11px] font-medium text-indigo-300 transition hover:border-indigo-400/60 hover:bg-indigo-500/20 cursor-pointer"
+            className="group inline-flex items-center gap-2 rounded-full border border-red-600/30 bg-red-600/10 px-3 py-1 text-[11px] font-medium text-red-300 transition hover:border-red-400/60 hover:bg-red-600/20 cursor-pointer"
             title="Click to inspect the exact context handed off"
           >
-            <ArrowLeftRight className="h-3 w-3 text-indigo-400" />
+            <ArrowLeftRight className="h-3 w-3 text-red-400" />
             <span>
               Switched to{' '}
               <strong className="font-semibold text-[var(--ux-text)]">
@@ -317,13 +519,13 @@ export function ChatMessageItem({
                 ({message.switchMeta.toModel})
               </span>
             </span>
-            <span className="hidden sm:inline text-indigo-400/70">·</span>
-            <span className="hidden sm:inline text-[10px] text-indigo-400">
+            <span className="hidden sm:inline text-red-400/70">·</span>
+            <span className="hidden sm:inline text-[10px] text-red-400">
               {message.switchMeta.transferredMessages} msg (~
               {formatTokenCount(message.switchMeta.estimatedTokens)} tok) transferred
             </span>
           </button>
-          <div className="h-px flex-1 bg-gradient-to-l from-transparent via-indigo-500/35 to-indigo-500/35" />
+          <div className="h-px flex-1 bg-gradient-to-l from-transparent via-red-600/35 to-red-600/35" />
         </div>
       )}
 
@@ -334,18 +536,18 @@ export function ChatMessageItem({
             <div className="flex max-w-[85%] flex-wrap justify-end gap-2">
               {message.attachments.map((att) =>
                 att.kind === 'image' ? (
-                  <img
+                  <PersistedAttachmentImage
                     key={att.id}
-                    src={att.data}
-                    alt={att.name}
-                    className="h-28 w-auto max-w-[220px] rounded-xl border border-[var(--ux-border-strong)] object-cover shadow-sm"
+                    att={att}
+                    cloudUserId={cloudUserId}
+                    defaultBlurred={blurUncensoredImages}
                   />
                 ) : (
                   <div
                     key={att.id}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-xs text-[var(--ux-text-secondary)]"
                   >
-                    <FileText className="h-3.5 w-3.5 text-indigo-400" />
+                    <FileText className="h-3.5 w-3.5 text-red-400" />
                     <span className="max-w-[180px] truncate">{att.name}</span>
                   </div>
                 ),
@@ -354,7 +556,7 @@ export function ChatMessageItem({
           )}
 
           {isEditing ? (
-            <div className="w-full max-w-[85%] rounded-2xl border border-indigo-500/50 bg-[var(--ux-surface)] p-3 shadow-lg">
+            <div className="w-full max-w-[85%] rounded-2xl border border-red-600/50 bg-[var(--ux-surface)] p-3 shadow-lg">
               <textarea
                 autoFocus
                 rows={Math.min(8, Math.max(2, draft.split('\n').length))}
@@ -376,7 +578,7 @@ export function ChatMessageItem({
                 <button
                   type="button"
                   onClick={handleSaveEdit}
-                  className="rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-600 cursor-pointer"
+                  className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 cursor-pointer"
                 >
                   Save & Resend
                 </button>
@@ -455,8 +657,8 @@ export function ChatMessageItem({
                 </span>
               )}
               {message.isStreaming && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-medium text-indigo-400">
-                  <span className="h-1.5 w-1.5 rounded-full bg-indigo-400 animate-pulse" />
+                <span className="inline-flex items-center gap-1 text-[10px] font-medium text-red-400">
+                  <span className="h-1.5 w-1.5 rounded-full bg-red-400 animate-pulse" />
                   Generating
                 </span>
               )}
@@ -464,11 +666,11 @@ export function ChatMessageItem({
 
             {/* Collapsible reasoning / thinking block */}
             {message.reasoning && (
-              <div className="overflow-hidden rounded-xl border border-violet-500/25 bg-violet-500/[0.06]">
+              <div className="overflow-hidden rounded-xl border border-red-500/25 bg-red-500/[0.06]">
                 <button
                   type="button"
                   onClick={() => setShowReasoning((v) => !v)}
-                  className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-violet-300 hover:bg-violet-500/10 cursor-pointer"
+                  className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-red-300 hover:bg-red-500/10 cursor-pointer"
                 >
                   <span className="inline-flex items-center gap-1.5">
                     <Brain className="h-3.5 w-3.5" />
@@ -479,7 +681,7 @@ export function ChatMessageItem({
                   />
                 </button>
                 {showReasoning && (
-                  <div className="border-t border-violet-500/20 px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ux-text-secondary)] whitespace-pre-wrap font-mono">
+                  <div className="border-t border-red-500/20 px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ux-text-secondary)] whitespace-pre-wrap font-mono">
                     {message.reasoning}
                   </div>
                 )}
@@ -507,7 +709,7 @@ export function ChatMessageItem({
                     <button
                       type="button"
                       onClick={() => onRetryWithNextKey(message.id)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-600 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-700 cursor-pointer"
                     >
                       <ArrowLeftRight className="h-3.5 w-3.5" />
                       Switch key & continue with full context
@@ -525,9 +727,9 @@ export function ChatMessageItem({
               </div>
             ) : message.isStreaming && !message.content && !message.reasoning ? (
               <div className="flex items-center gap-1.5 py-2">
-                <span className="h-2 w-2 rounded-full bg-indigo-400 ultrax-dot" />
-                <span className="h-2 w-2 rounded-full bg-violet-400 ultrax-dot" />
-                <span className="h-2 w-2 rounded-full bg-cyan-400 ultrax-dot" />
+                <span className="h-2 w-2 rounded-full bg-red-400 ultrax-dot" />
+                <span className="h-2 w-2 rounded-full bg-red-400 ultrax-dot" />
+                <span className="h-2 w-2 rounded-full bg-red-700 ultrax-dot" />
               </div>
             ) : (
               <>
@@ -561,7 +763,7 @@ export function ChatMessageItem({
                               href={item.url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="text-indigo-400 hover:underline shrink-0 ml-2"
+                              className="text-red-400 hover:underline shrink-0 ml-2"
                             >
                               Download
                             </a>
@@ -579,7 +781,7 @@ export function ChatMessageItem({
                               href={item.url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="text-indigo-400 hover:underline shrink-0 ml-2"
+                              className="text-red-400 hover:underline shrink-0 ml-2"
                             >
                               Download
                             </a>
@@ -688,7 +890,7 @@ export function ChatMessageItem({
                   <button
                     type="button"
                     onClick={() => onRetryWithNextKey(message.id)}
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--ux-text-muted)] transition hover:bg-indigo-500/15 hover:text-indigo-400 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--ux-text-muted)] transition hover:bg-red-600/15 hover:text-red-400 cursor-pointer"
                     title="Ask your next API key / AI to answer this turn with full context"
                   >
                     <ArrowLeftRight className="h-3.5 w-3.5" />
