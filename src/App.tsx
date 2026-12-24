@@ -5,6 +5,7 @@ import {
   Menu,
   MessageSquarePlus,
   PanelLeftOpen,
+  ShieldOff,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChatMessageItem } from './components/ChatMessageItem'
@@ -25,6 +26,7 @@ import {
 import { getProviderPreset } from './config/providers'
 import {
   fetchProviderModels,
+  generateChatTitleWithGemma,
   isOpenAIImageModel,
   ProviderApiError,
   sendChatCompletion,
@@ -51,8 +53,20 @@ import {
   type EncryptedVaultBlob,
   type UnlockedVaultHandle,
 } from './lib/cryptoVault'
+import {
+  canUseDecisionModel,
+  evaluateAutoSearchDecision,
+  isUncensoredProfileOrModel,
+  rerankSearchResultsWithDecision,
+  UNCENSORED_PATTERN,
+} from './lib/decisionClient'
 import { createGoogleProvider, getFirebaseAuth, isFirebaseConfigured } from './lib/firebase'
 import { deriveChatTitle, formatTokenCount, generateId } from './lib/id'
+import {
+  deleteChatMediaFromCloud,
+  deleteChatMediaLocally,
+  persistGeneratedMediaList,
+} from './lib/mediaStore'
 import {
   buildExportBundle,
   DEFAULT_SEARCH_CONFIG,
@@ -61,6 +75,7 @@ import {
   loadActiveChatId,
   loadActiveKeyId,
   loadConversations,
+  loadHelperGeminiKey,
   loadKeyProfiles,
   loadSearchConfig,
   loadSettings,
@@ -68,6 +83,7 @@ import {
   saveActiveChatId,
   saveActiveKeyId,
   saveConversations,
+  saveHelperGeminiKey,
   saveKeyProfiles,
   saveSearchConfig,
   saveSettings,
@@ -93,7 +109,11 @@ import type {
   WebSearchSource,
 } from './types/chat'
 
-function getVaultFingerprint(profiles: ApiKeyProfile[], searchConfig?: WebSearchConfig): string {
+function getVaultFingerprint(
+  profiles: ApiKeyProfile[],
+  searchConfig?: WebSearchConfig,
+  helperGeminiApiKey = '',
+): string {
   return JSON.stringify({
     profiles: profiles.map((k) => ({
       id: k.id,
@@ -105,6 +125,7 @@ function getVaultFingerprint(profiles: ApiKeyProfile[], searchConfig?: WebSearch
       customModels: k.customModels,
       enabled: k.enabled,
       pinned: Boolean(k.pinned),
+      uncensored: Boolean(k.uncensored),
       useProxy: k.useProxy,
     })),
     searchConfig: searchConfig
@@ -118,6 +139,7 @@ function getVaultFingerprint(profiles: ApiKeyProfile[], searchConfig?: WebSearch
           maxResults: searchConfig.maxResults,
         }
       : undefined,
+    helperGeminiApiKey: helperGeminiApiKey.trim(),
   })
 }
 
@@ -141,6 +163,7 @@ export function App() {
   const [conversations, setConversations] = useState<Conversation[]>(() => loadConversations())
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings())
   const [searchConfig, setSearchConfig] = useState<WebSearchConfig>(() => loadSearchConfig())
+  const [helperGeminiKey, setHelperGeminiKey] = useState<string>(() => loadHelperGeminiKey())
   const [activeChatId, setActiveChatId] = useState<string | null>(() => loadActiveChatId())
   const [activeKeyId, setActiveKeyId] = useState<string | null>(() => loadActiveKeyId())
   const [activeModel, setActiveModel] = useState<string>('')
@@ -185,6 +208,37 @@ export function App() {
   keyProfilesRef.current = keyProfiles
   const searchConfigRef = useRef<WebSearchConfig>(searchConfig)
   searchConfigRef.current = searchConfig
+  const helperGeminiKeyRef = useRef<string>(helperGeminiKey)
+  helperGeminiKeyRef.current = helperGeminiKey
+
+  const resolveHelperGeminiProfile = useCallback(
+    (preferTarget?: ApiKeyProfile | null): ApiKeyProfile | null => {
+      const dedicated = helperGeminiKeyRef.current.trim()
+      if (dedicated) {
+        return {
+          id: 'helper_gemini_key',
+          label: 'Dedicated Gemini Helper',
+          providerId: 'gemini',
+          apiKey: dedicated,
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+          defaultModel: 'gemma-4-26b-a4b-it',
+          customModels: [],
+          enabled: true,
+          useProxy: false,
+          createdAt: 0,
+        }
+      }
+      if (preferTarget && preferTarget.providerId === 'gemini' && preferTarget.apiKey.trim()) {
+        return preferTarget
+      }
+      return (
+        keyProfilesRef.current.find(
+          (k) => k.enabled && k.providerId === 'gemini' && k.apiKey.trim().length > 0,
+        ) ?? null
+      )
+    },
+    [],
+  )
 
   /**
    * Authoritatively replaces local API keys with the decrypted cloud list so
@@ -193,12 +247,26 @@ export function App() {
    * are preserved from matching local profiles.
    */
   const applyCloudVaultContent = useCallback(
-    (decrypted: { profiles: ApiKeyProfile[]; searchConfig?: WebSearchConfig }, cipher?: string) => {
+    (
+      decrypted: {
+        profiles: ApiKeyProfile[]
+        searchConfig?: WebSearchConfig
+        helperGeminiApiKey?: string
+      },
+      cipher?: string,
+    ) => {
       const nextSearch = decrypted.searchConfig
         ? { ...DEFAULT_SEARCH_CONFIG, ...decrypted.searchConfig }
         : searchConfigRef.current
       if (decrypted.searchConfig) {
         setSearchConfig(nextSearch)
+      }
+      const nextHelperKey =
+        decrypted.helperGeminiApiKey !== undefined
+          ? decrypted.helperGeminiApiKey
+          : helperGeminiKeyRef.current
+      if (decrypted.helperGeminiApiKey !== undefined) {
+        setHelperGeminiKey(nextHelperKey)
       }
 
       const localById = new Map(keyProfilesRef.current.map((k) => [k.id, k]))
@@ -214,7 +282,11 @@ export function App() {
           : remote
       })
 
-      lastSyncedVaultFpRef.current = getVaultFingerprint(exactCloudProfiles, nextSearch)
+      lastSyncedVaultFpRef.current = getVaultFingerprint(
+        exactCloudProfiles,
+        nextSearch,
+        nextHelperKey,
+      )
       if (cipher) {
         lastAppliedVaultCipherRef.current = cipher
       }
@@ -293,6 +365,10 @@ export function App() {
   }, [searchConfig])
 
   useEffect(() => {
+    saveHelperGeminiKey(helperGeminiKey)
+  }, [helperGeminiKey])
+
+  useEffect(() => {
     saveActiveChatId(activeChatId)
   }, [activeChatId])
 
@@ -341,6 +417,7 @@ export function App() {
         lastSyncedVaultFpRef.current = getVaultFingerprint(
           keyProfilesRef.current,
           searchConfigRef.current,
+          helperGeminiKeyRef.current,
         )
         return
       }
@@ -495,7 +572,11 @@ export function App() {
           if (latestBlob && latestBlob.ciphertext !== lastAppliedVaultCipherRef.current) {
             await syncVaultBlob(latestBlob, handle)
           } else {
-            const fp = getVaultFingerprint(keyProfilesRef.current, searchConfigRef.current)
+            const fp = getVaultFingerprint(
+              keyProfilesRef.current,
+              searchConfigRef.current,
+              helperGeminiKeyRef.current,
+            )
             if (lastSyncedVaultFpRef.current !== fp) {
               setVaultSyncing(true)
               const uploaded = await saveEncryptedVaultWithHandle(
@@ -503,6 +584,7 @@ export function App() {
                 keyProfilesRef.current,
                 handle,
                 searchConfigRef.current,
+                helperGeminiKeyRef.current,
               )
               lastSyncedVaultFpRef.current = fp
               lastAppliedVaultCipherRef.current = uploaded.ciphertext
@@ -574,16 +656,16 @@ export function App() {
     return () => window.clearTimeout(timer)
   }, [conversations, cloudUser, isGenerating])
 
-  // Auto-encrypt & push API key + Tavily/Exa search key edits (adds, deletes, pins, order) to Firestore
+  // Auto-encrypt & push API key + search key + helper Gemini key edits to Firestore
   useEffect(() => {
     if (!cloudUser || !vaultHandle || !initialVaultLoadDoneRef.current) return
-    const fp = getVaultFingerprint(keyProfiles, searchConfig)
+    const fp = getVaultFingerprint(keyProfiles, searchConfig, helperGeminiKey)
     if (lastSyncedVaultFpRef.current === fp) return
 
     const uid = cloudUser.uid
     const timer = window.setTimeout(() => {
       setVaultSyncing(true)
-      saveEncryptedVaultWithHandle(uid, keyProfiles, vaultHandle, searchConfig)
+      saveEncryptedVaultWithHandle(uid, keyProfiles, vaultHandle, searchConfig, helperGeminiKey)
         .then((blob) => {
           lastSyncedVaultFpRef.current = fp
           lastAppliedVaultCipherRef.current = blob.ciphertext
@@ -594,7 +676,7 @@ export function App() {
     }, 800)
 
     return () => window.clearTimeout(timer)
-  }, [keyProfiles, searchConfig, cloudUser, vaultHandle])
+  }, [keyProfiles, searchConfig, helperGeminiKey, cloudUser, vaultHandle])
 
   // Keep activeModel synced when activeKey changes initially
   useEffect(() => {
@@ -941,21 +1023,72 @@ export function App() {
         .find((m) => m.role === 'user' && m.content.trim())
 
       const isImageGen = isOpenAIImageModel(targetKey.providerId, targetModel)
-      if (
+      const helperGeminiKeyProfile = resolveHelperGeminiProfile()
+      const decisionAllowed =
+        !isImageGen &&
+        Boolean(helperGeminiKeyProfile) &&
+        canUseDecisionModel(
+          settings,
+          convSnapshot,
+          targetKey,
+          targetModel,
+          Boolean(helperGeminiKeyProfile),
+        )
+
+      let shouldRunExternalSearch =
         !isImageGen &&
         webSearchEnabled &&
         searchConfig.provider !== 'native' &&
         hasExternalSearchKey(searchConfig) &&
-        latestUserMsg
+        Boolean(latestUserMsg)
+      let effectiveSearchConfig = searchConfig
+
+      // Smart Auto Web Search via Gemini Decision 2 (strictly bypassed on uncensored keys/chats!)
+      if (
+        !shouldRunExternalSearch &&
+        decisionAllowed &&
+        settings.decisionAutoSearch &&
+        !webSearchEnabled &&
+        helperGeminiKeyProfile &&
+        latestUserMsg &&
+        searchConfig.provider !== 'native' &&
+        hasExternalSearchKey(searchConfig)
       ) {
+        const autoDecision = await evaluateAutoSearchDecision(
+          helperGeminiKeyProfile,
+          latestUserMsg.content,
+          settings.preferLocalProxy,
+          controller.signal,
+        )
+        if (autoDecision?.needsSearch) {
+          shouldRunExternalSearch = true
+          effectiveSearchConfig = {
+            ...searchConfig,
+            mode: autoDecision.mode,
+            timeRange: autoDecision.timeRange,
+          }
+        }
+      }
+
+      if (shouldRunExternalSearch && latestUserMsg) {
         useNativeSearch = false
         try {
-          const searchResult = await runExternalWebSearch(
+          let searchResult = await runExternalWebSearch(
             latestUserMsg.content,
-            searchConfig,
+            effectiveSearchConfig,
             settings.preferLocalProxy,
             controller.signal,
           )
+          // Rerank & drop irrelevant/stale snippets via Decision 2 (when allowed)
+          if (decisionAllowed && settings.decisionRerankSearch && helperGeminiKeyProfile) {
+            searchResult = await rerankSearchResultsWithDecision(
+              helperGeminiKeyProfile,
+              latestUserMsg.content,
+              searchResult,
+              settings.preferLocalProxy,
+              controller.signal,
+            )
+          }
           const searchBlock = formatSearchContextForPrompt(searchResult)
           finalPayload = {
             ...payload,
@@ -1034,6 +1167,20 @@ export function App() {
           },
         })
 
+        const finalMedia =
+          result.media && result.media.length > 0
+            ? await persistGeneratedMediaList(
+                convSnapshot.id,
+                result.media,
+                cloudUser?.uid ?? null,
+                (errMsg) => showToast(errMsg),
+              )
+            : undefined
+
+        const isTurnUncensored =
+          Boolean(convSnapshot.uncensored) ||
+          isUncensoredProfileOrModel(targetKey, targetModel)
+
         updateConversation(convSnapshot.id, (c) => ({
           ...c,
           updatedAt: Date.now(),
@@ -1042,11 +1189,12 @@ export function App() {
               ? {
                   ...m,
                   content:
-                    result.content || (result.media && result.media.length > 0 ? '' : '(Empty response)'),
+                    result.content || (finalMedia && finalMedia.length > 0 ? '' : '(Empty response)'),
                   reasoning: result.reasoning,
                   sources: externalSources ?? result.grounding?.sources,
                   searchQueries: externalQueries ?? result.grounding?.searchQueries,
-                  media: result.media,
+                  media: finalMedia,
+                  uncensored: isTurnUncensored || undefined,
                   isStreaming: false,
                 }
               : m,
@@ -1060,6 +1208,32 @@ export function App() {
               : k,
           ),
         )
+
+        // Generate a concise smart title using dedicated helper Gemini key first,
+        // falling back to any available Gemini key from the API key list.
+        const userTurns = convSnapshot.messages.filter((m) => m.role === 'user')
+        if (userTurns.length === 1 && userTurns[0].content.trim()) {
+          const geminiKey = resolveHelperGeminiProfile(targetKey)
+
+          if (geminiKey) {
+            const fallbackTitle = convSnapshot.title
+            const convId = convSnapshot.id
+            const firstPrompt = userTurns[0].content
+            void generateChatTitleWithGemma(
+              geminiKey,
+              firstPrompt,
+              result.content || '',
+              settings.preferLocalProxy,
+            ).then((smartTitle) => {
+              if (!smartTitle) return
+              updateConversation(convId, (c) => {
+                // Respect manual rename if the user already edited the title
+                if (c.title !== fallbackTitle && c.title !== 'New chat') return c
+                return { ...c, title: smartTitle, updatedAt: Date.now() }
+              })
+            })
+          }
+        }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
           updateConversation(convSnapshot.id, (c) => ({
@@ -1192,7 +1366,7 @@ export function App() {
         }
       }
     },
-    [settings, searchConfig, webSearchEnabled, keyProfiles, enabledKeys, updateConversation, getNextFallbackKey, showToast],
+    [settings, searchConfig, webSearchEnabled, keyProfiles, enabledKeys, cloudUser, updateConversation, getNextFallbackKey, resolveHelperGeminiProfile, showToast],
   )
 
   const handleSend = useCallback(
@@ -1338,7 +1512,9 @@ export function App() {
       if (cloudUser) {
         saveSyncedChatIds(cloudUser.uid, knownSyncedIdsRef.current)
         deleteConversationFromCloud(cloudUser.uid, id).catch(() => {})
+        deleteChatMediaFromCloud(cloudUser.uid, id).catch(() => {})
       }
+      void deleteChatMediaLocally(id)
       if (activeChatId === id) {
         setActiveChatId(null)
       }
@@ -1413,11 +1589,16 @@ export function App() {
         keyProfiles,
         passphrase,
         searchConfig,
+        helperGeminiKey,
       )
       setRemoteVaultMeta(blob)
       setVaultHandle(handle)
       vaultHandleRef.current = handle
-      lastSyncedVaultFpRef.current = getVaultFingerprint(keyProfiles, searchConfig)
+      lastSyncedVaultFpRef.current = getVaultFingerprint(
+        keyProfiles,
+        searchConfig,
+        helperGeminiKey,
+      )
       lastAppliedVaultCipherRef.current = blob.ciphertext
       initialVaultLoadDoneRef.current = true
       if (rememberOnDevice) {
@@ -1427,7 +1608,7 @@ export function App() {
       }
       showToast('API & search keys encrypted — future changes auto-sync!')
     },
-    [cloudUser, keyProfiles, searchConfig, showToast],
+    [cloudUser, keyProfiles, searchConfig, helperGeminiKey, showToast],
   )
 
   const handleDecryptAndLoadVault = useCallback(
@@ -1571,9 +1752,9 @@ export function App() {
       {/* Main chat pane */}
       <main className="relative flex min-w-0 flex-1 flex-col">
         {/* Top bar (blur sits on child layer so fixed mobile popovers stay viewport-anchored) */}
-        <header className="relative z-20 flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--ux-border)] px-2.5 sm:px-4 pt-[env(safe-area-inset-top)]">
+        <header className="relative z-20 flex min-h-14 shrink-0 items-center justify-between gap-1.5 sm:gap-2 border-b border-[var(--ux-border)] px-2 sm:px-4 pt-[env(safe-area-inset-top)]">
           <div className="pointer-events-none absolute inset-0 -z-10 bg-[var(--ux-bg)]/88 backdrop-blur-md" />
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex flex-1 items-center gap-1.5 sm:gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen((v) => !v)}
@@ -1581,6 +1762,7 @@ export function App() {
                 sidebarOpen ? 'flex lg:hidden' : 'flex'
               } h-9 w-9 items-center justify-center rounded-xl text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer shrink-0`}
               title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+              aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
             >
               {sidebarOpen ? (
                 <Menu className="h-4.5 w-4.5" />
@@ -1606,18 +1788,34 @@ export function App() {
             />
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {/* Context Handoff Inspector trigger */}
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            {/* Active Uncensored bypass indicator (icon-only on mobile, label on md+) */}
+            {(activeConversation?.uncensored ||
+              isUncensoredProfileOrModel(activeKey, resolvedModel)) && (
+              <button
+                type="button"
+                onClick={() => setInspectorOpen(true)}
+                className="inline-flex h-8 w-8 md:w-auto md:px-2 items-center justify-center gap-1 rounded-xl border border-amber-500/35 bg-amber-500/10 text-[11px] font-medium text-amber-400 hover:bg-amber-500/20 cursor-pointer shrink-0"
+                title="Uncensored mode active — Gemini Decision 2 is bypassed"
+                aria-label="Uncensored mode active"
+              >
+                <ShieldOff className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden md:inline">Uncensored</span>
+              </button>
+            )}
+
+            {/* Context Handoff Inspector trigger (icon-only on mobile to prevent header overlap) */}
             <button
               type="button"
               onClick={() => setInspectorOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ux-text-secondary)] transition hover:border-indigo-500/40 hover:text-[var(--ux-text)] cursor-pointer"
+              className="inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] text-xs font-medium text-[var(--ux-text-secondary)] transition hover:border-indigo-500/40 hover:text-[var(--ux-text)] cursor-pointer shrink-0"
               title="Inspect transferred context & system prompt"
+              aria-label="Inspect context handoff"
             >
-              <ArrowLeftRight className="h-3.5 w-3.5 text-indigo-400" />
+              <ArrowLeftRight className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
               <span className="hidden sm:inline">Context</span>
               {contextStats && contextStats.totalCount > 0 && (
-                <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-400">
+                <span className="hidden sm:inline rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-400">
                   {contextStats.includedCount} · ~{formatTokenCount(contextStats.estimatedTokens)}
                 </span>
               )}
@@ -1627,8 +1825,9 @@ export function App() {
               <button
                 type="button"
                 onClick={() => handleExportChat(activeConversation.id)}
-                className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer"
+                className="hidden sm:flex h-8 w-8 items-center justify-center rounded-xl text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer shrink-0"
                 title="Export chat as Markdown"
+                aria-label="Export chat as Markdown"
               >
                 <Download className="h-4 w-4" />
               </button>
@@ -1637,8 +1836,9 @@ export function App() {
             <button
               type="button"
               onClick={handleNewChat}
-              className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer lg:hidden"
+              className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer lg:hidden shrink-0"
               title="New chat"
+              aria-label="New chat"
             >
               <MessageSquarePlus className="h-4 w-4" />
             </button>
@@ -1662,24 +1862,40 @@ export function App() {
             />
           ) : (
             <div className="mx-auto w-full max-w-3xl flex-1 px-4 sm:px-6 py-6 space-y-6">
-              {activeConversation.messages.map((msg) => (
-                <ChatMessageItem
-                  key={msg.id}
-                  message={msg}
-                  showContextDivider={settings.showContextDividers}
-                  hasAlternateKey={hasAlternateKey}
-                  isLastAssistant={msg.id === lastAssistantId}
-                  onCopy={(text) => {
-                    navigator.clipboard?.writeText(text)
-                    showToast('Copied to clipboard')
-                  }}
-                  onEditUserMessage={handleEditUserMessage}
-                  onRegenerate={(id) => handleRegenerate(id)}
-                  onRetryWithNextKey={handleRetryWithNextKey}
-                  onDelete={handleDeleteMessage}
-                  onInspectContext={() => setInspectorOpen(true)}
-                />
-              ))}
+              {activeConversation.messages.map((msg) => {
+                const msgProfile = msg.keyProfileId
+                  ? keyProfiles.find((k) => k.id === msg.keyProfileId) ?? null
+                  : null
+                const shouldBlurImages =
+                  Boolean(activeConversation.uncensored) ||
+                  Boolean(msg.uncensored) ||
+                  msg.providerId === 'inferway' ||
+                  msg.providerId === 'gradio' ||
+                  Boolean(msgProfile?.uncensored) ||
+                  UNCENSORED_PATTERN.test(msg.model ?? '') ||
+                  UNCENSORED_PATTERN.test(msg.keyLabel ?? '')
+
+                return (
+                  <ChatMessageItem
+                    key={msg.id}
+                    message={msg}
+                    cloudUserId={cloudUser?.uid ?? null}
+                    blurUncensoredImages={shouldBlurImages}
+                    showContextDivider={settings.showContextDividers}
+                    hasAlternateKey={hasAlternateKey}
+                    isLastAssistant={msg.id === lastAssistantId}
+                    onCopy={(text) => {
+                      navigator.clipboard?.writeText(text)
+                      showToast('Copied to clipboard')
+                    }}
+                    onEditUserMessage={handleEditUserMessage}
+                    onRegenerate={(id) => handleRegenerate(id)}
+                    onRetryWithNextKey={handleRetryWithNextKey}
+                    onDelete={handleDeleteMessage}
+                    onInspectContext={() => setInspectorOpen(true)}
+                  />
+                )
+              })}
               <div ref={bottomAnchorRef} className="h-2" />
             </div>
           )}
@@ -1778,15 +1994,33 @@ export function App() {
           if (!activeConversation) return
           updateConversation(activeConversation.id, (c) => ({ ...c, rollingSummary: summary }))
         }}
+        onToggleChatUncensored={(uncensored) => {
+          if (!activeConversation) return
+          updateConversation(activeConversation.id, (c) => ({
+            ...c,
+            uncensored,
+            updatedAt: Date.now(),
+          }))
+          showToast(
+            uncensored
+              ? 'Chat marked Uncensored — Decision 2 disabled for this chat'
+              : 'Chat set to standard — Decision 2 allowed (if enabled)',
+          )
+        }}
       />
 
       <SettingsModal
         isOpen={settingsOpen}
         settings={settings}
         searchConfig={searchConfig}
+        helperGeminiKey={helperGeminiKey}
+        fallbackGeminiKey={
+          keyProfiles.find((k) => k.enabled && k.providerId === 'gemini' && k.apiKey.trim())?.apiKey ?? ''
+        }
         onClose={() => setSettingsOpen(false)}
         onChange={setSettings}
         onChangeSearchConfig={setSearchConfig}
+        onChangeHelperGeminiKey={setHelperGeminiKey}
         onExportAll={handleExportAll}
         onImportAll={handleImportAll}
         onClearAllData={handleClearAllData}

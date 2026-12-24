@@ -11,6 +11,7 @@ import {
   Pin,
   Plus,
   RefreshCw,
+  ShieldOff,
   Sparkles,
   Video,
   Volume2,
@@ -22,7 +23,11 @@ import {
   type GradioSpaceCategory,
   type GradioSpacePreset,
 } from '../config/gradioSpaces'
-import { getProviderPreset } from '../config/providers'
+import {
+  getProviderPreset,
+  getSortedProviderModelIds,
+  isModelFree,
+} from '../config/providers'
 import type { ApiKeyProfile } from '../types/chat'
 import { ProviderBadge } from './ProviderBadge'
 
@@ -86,7 +91,7 @@ export function ModelSwitcher({
   }, [])
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className="relative min-w-0 flex-1 sm:flex-initial">
       <button
         type="button"
         onClick={() => {
@@ -96,7 +101,7 @@ export function ModelSwitcher({
             return next
           })
         }}
-        className="group flex items-center gap-2 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 sm:px-3 py-1.5 text-left transition hover:border-[var(--ux-border-strong)] hover:bg-[var(--ux-surface-hover)] cursor-pointer max-w-[calc(100vw-155px)] sm:max-w-[380px]"
+        className="group flex w-full sm:w-auto items-center gap-1.5 sm:gap-2 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2 sm:px-3 py-1.5 text-left transition hover:border-[var(--ux-border-strong)] hover:bg-[var(--ux-surface-hover)] cursor-pointer max-w-full sm:max-w-[380px]"
       >
         {activeKey ? (
           <>
@@ -172,16 +177,11 @@ export function ModelSwitcher({
                 const canMoveDown =
                   keyIdx < enabledKeys.length - 1 &&
                   Boolean(enabledKeys[keyIdx + 1].pinned) === Boolean(keyProfile.pinned)
-                const modelIds = Array.from(
-                  new Set([
-                    keyProfile.defaultModel,
-                    ...keyProfile.customModels,
-                    ...preset.models.map((m) => m.id),
-                  ]),
-                ).filter(Boolean)
+                const modelIds = getSortedProviderModelIds(keyProfile)
 
                 const currentKeyModel = isActiveKey ? displayModel : keyProfile.defaultModel
                 const currentModelMeta = preset.models.find((m) => m.id === currentKeyModel)
+                const currentModelIsFree = isModelFree(keyProfile.providerId, currentKeyModel)
                 const isGradio = keyProfile.providerId === 'gradio'
                 const keyGradioCat = isGradio
                   ? detectGradioSpaceCategory(keyProfile.baseUrl, currentKeyModel)
@@ -235,6 +235,17 @@ export function ModelSwitcher({
                             {keyProfile.providerId === 'gradio' && (
                               <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[8.5px] font-semibold uppercase text-amber-400 shrink-0">
                                 3rd-party
+                              </span>
+                            )}
+                            {(keyProfile.uncensored ||
+                              keyProfile.providerId === 'gradio' ||
+                              keyProfile.providerId === 'inferway') && (
+                              <span
+                                className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[8.5px] font-semibold uppercase text-amber-400 shrink-0"
+                                title="Uncensored — Gemini Decision 2 bypassed"
+                              >
+                                <ShieldOff className="h-2.5 w-2.5" />
+                                <span className="hidden sm:inline">Uncensored</span>
                               </span>
                             )}
                             {isActiveKey && (
@@ -363,7 +374,7 @@ export function ModelSwitcher({
                               Image
                             </span>
                           )}
-                          {!isGradio && currentModelMeta?.free && (
+                          {!isGradio && currentModelIsFree && (
                             <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-emerald-400">
                               Free
                             </span>
@@ -461,6 +472,7 @@ export function ModelSwitcher({
                         <div className="mt-1.5 max-h-[190px] overflow-y-auto rounded-lg border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] p-1 space-y-0.5">
                           {modelIds.map((modelId) => {
                             const presetMeta = preset.models.find((m) => m.id === modelId)
+                            const modelIsFree = isModelFree(keyProfile.providerId, modelId)
                             const isSelected = isActiveKey && displayModel === modelId
                             return (
                               <button
@@ -498,7 +510,7 @@ export function ModelSwitcher({
                                       Think
                                     </span>
                                   )}
-                                  {presetMeta?.free && (
+                                  {modelIsFree && (
                                     <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-emerald-400">
                                       Free
                                     </span>
@@ -535,12 +547,12 @@ export function ModelSwitcher({
                 value={customModelInput}
                 onChange={(e) => setCustomModelInput(e.target.value)}
                 placeholder={`Custom model ID for ${activeKey.label}…`}
-                className="flex-1 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500 focus:outline-none"
+                className="flex-1 min-w-0 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500 focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={!customModelInput.trim()}
-                className="rounded-lg bg-indigo-500 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-600 disabled:opacity-40 cursor-pointer"
+                className="rounded-lg bg-indigo-500 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-600 disabled:opacity-40 cursor-pointer shrink-0"
               >
                 Use
               </button>

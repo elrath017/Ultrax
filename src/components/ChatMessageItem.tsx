@@ -6,21 +6,249 @@ import {
   ChevronDown,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   Globe,
+  Maximize2,
   Pencil,
   RefreshCw,
   Trash2,
+  X,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { getProviderPreset } from '../config/providers'
 import { formatTokenCount } from '../lib/id'
-import type { ChatMessage } from '../types/chat'
+import { resolvePersistedImageUrl } from '../lib/mediaStore'
+import type { ChatMessage, GeneratedMedia } from '../types/chat'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ProviderBadge } from './ProviderBadge'
 
+function PersistedImageCard({
+  item,
+  cloudUserId,
+  defaultBlurred = false,
+}: {
+  item: GeneratedMedia
+  cloudUserId?: string | null
+  defaultBlurred?: boolean
+}) {
+  const [resolvedUrl, setResolvedUrl] = useState<string>(
+    item.mediaId ? '' : item.url,
+  )
+  const [loading, setLoading] = useState<boolean>(Boolean(item.mediaId))
+  const [revealed, setRevealed] = useState<boolean>(!defaultBlurred)
+  const [fullscreen, setFullscreen] = useState<boolean>(false)
+
+  useEffect(() => {
+    setRevealed(!defaultBlurred)
+  }, [defaultBlurred])
+
+  useEffect(() => {
+    if (!fullscreen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFullscreen(false)
+    }
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [fullscreen])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!item.mediaId) {
+      setResolvedUrl(item.url)
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    resolvePersistedImageUrl(item, cloudUserId)
+      .then((url) => {
+        if (!cancelled) {
+          setResolvedUrl(url)
+          setLoading(false)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setResolvedUrl(item.url || '')
+          setLoading(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [item, cloudUserId])
+
+  if (loading) {
+    return (
+      <div className="overflow-hidden rounded-2xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] max-w-md">
+        <div className="h-52 w-full animate-pulse bg-[var(--ux-surface-hover)]" />
+        <div className="flex items-center justify-between px-3 py-1.5 text-[11px] text-[var(--ux-text-muted)] border-t border-[var(--ux-border)]">
+          <span className="truncate">{item.name || 'Loading image…'}</span>
+          <span>Syncing…</span>
+        </div>
+      </div>
+    )
+  }
+
+  if (!resolvedUrl) {
+    return (
+      <div className="rounded-2xl border border-dashed border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3.5 py-3 text-xs text-[var(--ux-text-muted)] max-w-md">
+        {item.name || 'Generated image'} —{' '}
+        {item.mediaId && !cloudUserId
+          ? 'sign in to retrieve this synced image.'
+          : 'stored locally on the device that generated it.'}
+      </div>
+    )
+  }
+
+  const isDataUrl = resolvedUrl.startsWith('data:')
+  const isBlurred = defaultBlurred && !revealed
+  return (
+    <div className="overflow-hidden rounded-2xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)]/60 max-w-md">
+      <div className="relative overflow-hidden bg-black/20">
+        {isBlurred ? (
+          <button
+            type="button"
+            onClick={() => setRevealed(true)}
+            className="group relative block w-full cursor-pointer focus:outline-none"
+            aria-label="Reveal blurred uncensored image"
+          >
+            <img
+              src={resolvedUrl}
+              alt="Blurred image — click to reveal"
+              className="w-full h-auto object-contain blur-2xl scale-105 select-none pointer-events-none transition-[filter,transform] duration-300"
+            />
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/35 p-4 text-center">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/65 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur-xs transition group-hover:scale-105 group-hover:bg-black/80">
+                <Eye className="h-3.5 w-3.5 text-amber-400" />
+                Click to reveal
+              </span>
+              <span className="text-[10.5px] font-medium text-white/80">
+                Blurred for privacy · Uncensored model
+              </span>
+            </div>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setFullscreen(true)}
+            className="group relative block w-full cursor-zoom-in focus:outline-none"
+            aria-label="Open image full screen"
+            title="Click to view full screen"
+          >
+            <img
+              src={resolvedUrl}
+              alt={item.name || 'Generated image'}
+              className="w-full h-auto object-contain transition-[filter,transform] duration-300"
+            />
+            <span className="pointer-events-none absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-lg bg-black/55 text-white opacity-0 backdrop-blur-xs transition group-hover:opacity-100">
+              <Maximize2 className="h-3.5 w-3.5" />
+            </span>
+          </button>
+        )}
+      </div>
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] text-[var(--ux-text-muted)] border-t border-[var(--ux-border)]">
+        <span className="truncate">{item.name || 'Generated image'}</span>
+        <div className="flex items-center gap-2.5 shrink-0">
+          {defaultBlurred && (
+            <button
+              type="button"
+              onClick={() => setRevealed((v) => !v)}
+              className="inline-flex items-center gap-1 text-amber-400 hover:underline cursor-pointer"
+              title={isBlurred ? 'Show image' : 'Blur image for privacy'}
+            >
+              {isBlurred ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+              <span>{isBlurred ? 'Show' : 'Hide'}</span>
+            </button>
+          )}
+          {!isBlurred && (
+            <button
+              type="button"
+              onClick={() => setFullscreen(true)}
+              className="inline-flex items-center gap-1 text-[var(--ux-text-secondary)] hover:text-[var(--ux-text)] cursor-pointer"
+              title="Open full screen"
+            >
+              <Maximize2 className="h-3 w-3" />
+            </button>
+          )}
+          <a
+            href={resolvedUrl}
+            download={isDataUrl ? (item.name || 'ultrax-image.webp') : undefined}
+            target={isDataUrl ? undefined : '_blank'}
+            rel={isDataUrl ? undefined : 'noopener noreferrer'}
+            className="text-indigo-400 hover:underline shrink-0"
+          >
+            {isDataUrl ? 'Download' : 'Open'}
+          </a>
+        </div>
+      </div>
+
+      {/* Full-screen lightbox portal */}
+      {fullscreen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] flex flex-col bg-black/92 backdrop-blur-sm ultrax-animate-in"
+            role="dialog"
+            aria-modal="true"
+            aria-label={item.name || 'Full screen image viewer'}
+            onClick={() => setFullscreen(false)}
+          >
+            <div
+              className="flex items-center justify-between gap-3 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 text-white/90"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <span className="truncate text-xs sm:text-sm font-medium">
+                {item.name || 'Generated image'}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={resolvedUrl}
+                  download={isDataUrl ? (item.name || 'ultrax-image.webp') : undefined}
+                  target={isDataUrl ? undefined : '_blank'}
+                  rel={isDataUrl ? undefined : 'noopener noreferrer'}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20 transition"
+                >
+                  {isDataUrl ? 'Download' : 'Open original'}
+                  {!isDataUrl && <ExternalLink className="h-3 w-3" />}
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setFullscreen(false)}
+                  className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 transition cursor-pointer"
+                  aria-label="Close full screen viewer"
+                >
+                  <X className="h-4.5 w-4.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-1 min-h-0 items-center justify-center px-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <img
+                src={resolvedUrl}
+                alt={item.name || 'Generated image'}
+                onClick={(e) => e.stopPropagation()}
+                className="max-h-[86dvh] max-w-[95vw] rounded-xl object-contain shadow-2xl"
+              />
+            </div>
+          </div>,
+          document.body,
+        )}
+    </div>
+  )
+}
+
 interface ChatMessageItemProps {
   message: ChatMessage
+  cloudUserId?: string | null
+  blurUncensoredImages?: boolean
   showContextDivider: boolean
   hasAlternateKey: boolean
   isLastAssistant: boolean
@@ -34,6 +262,8 @@ interface ChatMessageItemProps {
 
 export function ChatMessageItem({
   message,
+  cloudUserId,
+  blurUncensoredImages = false,
   showContextDivider,
   hasAlternateKey,
   isLastAssistant,
@@ -308,47 +538,12 @@ export function ChatMessageItem({
                   <div className="mt-2.5 space-y-2.5">
                     {message.media.map((item, idx) =>
                       item.kind === 'image' ? (
-                        item.url ? (
-                          <div
-                            key={`${item.url.slice(0, 64)}-${idx}`}
-                            className="overflow-hidden rounded-2xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)]/60 max-w-md"
-                          >
-                            {item.url.startsWith('data:') ? (
-                              <img
-                                src={item.url}
-                                alt={item.name || 'Generated image'}
-                                className="w-full h-auto object-contain"
-                              />
-                            ) : (
-                              <a href={item.url} target="_blank" rel="noopener noreferrer">
-                                <img
-                                  src={item.url}
-                                  alt={item.name || 'Generated image'}
-                                  className="w-full h-auto object-contain"
-                                />
-                              </a>
-                            )}
-                            <div className="flex items-center justify-between px-3 py-1.5 text-[11px] text-[var(--ux-text-muted)] border-t border-[var(--ux-border)]">
-                              <span className="truncate">{item.name || 'Generated image'}</span>
-                              <a
-                                href={item.url}
-                                download={item.url.startsWith('data:') ? (item.name || 'ultrax-image.png') : undefined}
-                                target={item.url.startsWith('data:') ? undefined : '_blank'}
-                                rel={item.url.startsWith('data:') ? undefined : 'noopener noreferrer'}
-                                className="text-indigo-400 hover:underline shrink-0 ml-2"
-                              >
-                                {item.url.startsWith('data:') ? 'Download' : 'Open'}
-                              </a>
-                            </div>
-                          </div>
-                        ) : (
-                          <div
-                            key={`stripped-${idx}`}
-                            className="rounded-2xl border border-dashed border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3.5 py-3 text-xs text-[var(--ux-text-muted)] max-w-md"
-                          >
-                            {item.name || 'Generated image'} — stored locally on the device that generated it.
-                          </div>
-                        )
+                        <PersistedImageCard
+                          key={`${item.mediaId ?? item.url.slice(0, 64)}-${idx}`}
+                          item={item}
+                          cloudUserId={cloudUserId}
+                          defaultBlurred={blurUncensoredImages}
+                        />
                       ) : item.kind === 'video' ? (
                         <div
                           key={`${item.url}-${idx}`}

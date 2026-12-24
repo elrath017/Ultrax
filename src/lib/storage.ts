@@ -12,6 +12,7 @@ const STORAGE_KEYS = {
   keyProfiles: 'ultrax_api_keys_v1',
   settings: 'ultrax_settings_v1',
   searchConfig: 'ultrax_search_config_v1',
+  helperGeminiKey: 'ultrax_helper_gemini_key_v1',
   activeChatId: 'ultrax_active_chat_id_v1',
   activeKeyId: 'ultrax_active_key_id_v1',
   syncedChatIdsPrefix: 'ultrax_synced_chat_ids_v1_',
@@ -39,6 +40,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   globalSystemPrompt: '',
   preferLocalProxy: false,
   showContextDividers: true,
+  decisionModelEnabled: true,
+  decisionAutoSearch: true,
+  decisionRerankSearch: true,
 }
 
 function safeRead<T>(key: string, fallback: T): T {
@@ -109,6 +113,27 @@ export function loadSearchConfig(): WebSearchConfig {
 
 export function saveSearchConfig(config: WebSearchConfig): boolean {
   return safeWrite(STORAGE_KEYS.searchConfig, config)
+}
+
+export function loadHelperGeminiKey(): string {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.helperGeminiKey) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function saveHelperGeminiKey(key: string): boolean {
+  try {
+    if (!key.trim()) {
+      localStorage.removeItem(STORAGE_KEYS.helperGeminiKey)
+    } else {
+      localStorage.setItem(STORAGE_KEYS.helperGeminiKey, key.trim())
+    }
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function loadActiveChatId(): string | null {

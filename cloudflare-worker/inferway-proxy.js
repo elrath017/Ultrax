@@ -59,7 +59,8 @@ export default {
     const incomingUrl = new URL(request.url)
     const cleanPath = incomingUrl.pathname.replace(/\/+$/, '')
 
-    if (!ALLOWED_PATHS.has(cleanPath)) {
+    const isFilePath = cleanPath.startsWith('/v1/files/')
+    if (!ALLOWED_PATHS.has(cleanPath) && !isFilePath) {
       return new Response(
         JSON.stringify({ error: `Path not allowed: ${cleanPath || '/'}` }),
         {
@@ -69,7 +70,7 @@ export default {
       )
     }
 
-    const expectedMethod = cleanPath === '/v1/models' ? 'GET' : 'POST'
+    const expectedMethod = cleanPath === '/v1/models' || isFilePath ? 'GET' : 'POST'
     if (request.method !== expectedMethod) {
       return new Response(
         JSON.stringify({ error: `Method not allowed. Use ${expectedMethod}.` }),
@@ -81,7 +82,7 @@ export default {
     }
 
     const auth = request.headers.get('Authorization') || ''
-    if (!auth.trim()) {
+    if (!auth.trim() && !isFilePath) {
       return new Response(JSON.stringify({ error: 'Missing Authorization header.' }), {
         status: 401,
         headers: { ...cors, 'Content-Type': 'application/json' },
@@ -91,7 +92,7 @@ export default {
     try {
       const upstreamUrl = `https://api.inferway.ai${cleanPath}${incomingUrl.search}`
       const upstreamHeaders = new Headers()
-      upstreamHeaders.set('Authorization', auth)
+      if (auth.trim()) upstreamHeaders.set('Authorization', auth)
       const contentType = request.headers.get('Content-Type')
       if (contentType) upstreamHeaders.set('Content-Type', contentType)
 

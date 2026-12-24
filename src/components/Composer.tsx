@@ -24,7 +24,11 @@ import {
   type GradioSpaceCategory,
   type GradioSpacePreset,
 } from '../config/gradioSpaces'
-import { getProviderPreset } from '../config/providers'
+import {
+  getProviderPreset,
+  getSortedProviderModelIds,
+  isModelFree,
+} from '../config/providers'
 import { isOpenAIImageModel, supportsNativeWebSearch } from '../lib/aiClient'
 import { formatFileSize, generateId } from '../lib/id'
 import { hasExternalSearchKey } from '../lib/webSearch'
@@ -128,16 +132,7 @@ export function Composer({
   }, [modelMenuOpen])
 
   const activePreset = activeKey ? getProviderPreset(activeKey.providerId) : null
-  const activeKeyModels =
-    activeKey && activePreset
-      ? Array.from(
-          new Set([
-            activeKey.defaultModel,
-            ...activeKey.customModels,
-            ...activePreset.models.map((m) => m.id),
-          ]),
-        ).filter(Boolean)
-      : []
+  const activeKeyModels = activeKey ? getSortedProviderModelIds(activeKey) : []
   const activeModelMeta = activePreset?.models.find((m) => m.id === resolvedActiveModel)
 
   useEffect(() => {
@@ -214,17 +209,17 @@ export function Composer({
   return (
     <div className="mx-auto w-full max-w-3xl px-2.5 sm:px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 sm:pt-2 space-y-2">
       {activeKey?.providerId === 'gradio' && (
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-snug text-amber-200">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/12 px-3 py-2 text-[11px] leading-snug text-amber-900 dark:text-amber-200">
           <div className="flex items-start gap-2 min-w-0 flex-1">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
             <span className="break-words">
-              <strong className="text-amber-300">3rd-party Space:</strong> sent to{' '}
+              <strong className="text-amber-950 dark:text-amber-300">3rd-party Space:</strong> sent to{' '}
               <strong>{activeKey.label}</strong>&apos;s server. Avoid private data.
             </span>
           </div>
           {onSwitchGradioCategory && (
             <div
-              className="grid grid-cols-4 sm:flex sm:items-center gap-1 rounded-xl border border-amber-500/25 bg-black/25 p-0.5 shrink-0 w-full sm:w-auto"
+              className="grid grid-cols-4 sm:flex sm:items-center gap-1 rounded-xl border border-amber-500/30 bg-amber-500/10 dark:bg-black/25 p-0.5 shrink-0 w-full sm:w-auto"
               role="tablist"
               aria-label="HF Gradio Space mode"
             >
@@ -247,7 +242,7 @@ export function Composer({
                     className={`inline-flex items-center justify-center gap-1 rounded-lg px-1.5 sm:px-2 py-1 text-[10px] font-semibold transition cursor-pointer ${
                       active
                         ? 'bg-amber-500 text-slate-950 shadow-xs'
-                        : 'text-amber-200/80 hover:bg-amber-500/15 hover:text-amber-100'
+                        : 'text-amber-900 dark:text-amber-200/80 hover:bg-amber-500/15 hover:text-amber-950 dark:hover:text-amber-100'
                     }`}
                   >
                     <Icon className="h-3 w-3 shrink-0" />
@@ -537,6 +532,7 @@ export function Composer({
                         <div className="max-h-[240px] overflow-y-auto p-1.5 space-y-0.5">
                           {activeKeyModels.map((modelId) => {
                             const meta = activePreset.models.find((m) => m.id === modelId)
+                            const modelIsFree = isModelFree(activeKey.providerId, modelId)
                             const isSelected = resolvedActiveModel === modelId
                             return (
                               <button
@@ -573,7 +569,7 @@ export function Composer({
                                       Think
                                     </span>
                                   )}
-                                  {meta?.free && (
+                                  {modelIsFree && (
                                     <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-emerald-400">
                                       Free
                                     </span>

@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Sparkles, X } from 'lucide-react'
+import { ArrowLeftRight, ShieldOff, Sparkles, X } from 'lucide-react'
 import { useMemo } from 'react'
 import { buildLocalDigest, prepareContextPayload } from '../lib/contextHandoff'
 import { formatTokenCount } from '../lib/id'
@@ -14,6 +14,7 @@ interface ContextInspectorDrawerProps {
   onUpdateHandoffMode: (mode: HandoffMode) => void
   onUpdateChatSystemPrompt: (prompt: string) => void
   onUpdateRollingSummary: (summary: string) => void
+  onToggleChatUncensored?: (uncensored: boolean) => void
 }
 
 const MODE_INFO: Array<{ id: HandoffMode; title: string; desc: string }> = [
@@ -44,6 +45,7 @@ export function ContextInspectorDrawer({
   onUpdateHandoffMode,
   onUpdateChatSystemPrompt,
   onUpdateRollingSummary,
+  onToggleChatUncensored,
 }: ContextInspectorDrawerProps) {
   const payload = useMemo(() => {
     if (!conversation || !activeKey) return null
@@ -66,7 +68,7 @@ export function ContextInspectorDrawer({
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-xs">
       <div className="fixed inset-0" onClick={onClose} />
-      <aside className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--ux-border-strong)] bg-[var(--ux-surface)] shadow-2xl ultrax-animate-in">
+      <aside className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--ux-border-strong)] bg-white dark:bg-[#171a22] shadow-2xl ultrax-animate-in">
         <div className="flex items-center justify-between border-b border-[var(--ux-border)] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
@@ -138,6 +140,30 @@ export function ContextInspectorDrawer({
               ))}
             </div>
           </div>
+
+          {/* Per-chat Uncensored / Privacy toggle */}
+          {conversation && onToggleChatUncensored && (
+            <label className="flex items-start justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/[0.06] p-3.5 cursor-pointer">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <ShieldOff className="mt-0.5 h-4 w-4 text-amber-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-semibold text-[var(--ux-text)]">
+                    Uncensored chat
+                  </div>
+                  <div className="mt-0.5 text-[11px] leading-snug text-[var(--ux-text-muted)]">
+                    Never sends prompts from this chat to Gemini Decision 2 (auto-search or
+                    reranking).
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(conversation.uncensored)}
+                onChange={(e) => onToggleChatUncensored(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-amber-500 shrink-0"
+              />
+            </label>
+          )}
 
           {/* Per-chat system prompt */}
           {conversation && (

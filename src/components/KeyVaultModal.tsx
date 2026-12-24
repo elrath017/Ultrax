@@ -14,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  ShieldOff,
   Trash2,
   X,
 } from 'lucide-react'
@@ -50,6 +51,7 @@ interface FormState {
   baseUrl: string
   defaultModel: string
   useProxy: boolean
+  uncensored: boolean
 }
 
 function makeEmptyForm(providerId: ProviderId = 'gemini'): FormState {
@@ -62,6 +64,7 @@ function makeEmptyForm(providerId: ProviderId = 'gemini'): FormState {
     baseUrl: preset.baseUrl,
     defaultModel: preset.defaultModel,
     useProxy: Boolean(preset.requiresProxy),
+    uncensored: providerId === 'gradio' || providerId === 'inferway',
   }
 }
 
@@ -123,6 +126,9 @@ export function KeyVaultModal({
       baseUrl: preset.baseUrl,
       defaultModel: preset.defaultModel,
       useProxy: Boolean(preset.requiresProxy),
+      uncensored: prev.id
+        ? prev.uncensored
+        : providerId === 'gradio' || providerId === 'inferway',
     }))
     setFetchedModels([])
     setFormError('')
@@ -138,6 +144,9 @@ export function KeyVaultModal({
       baseUrl: profile.baseUrl,
       defaultModel: profile.defaultModel,
       useProxy: profile.useProxy,
+      uncensored:
+        profile.uncensored ??
+        (profile.providerId === 'gradio' || profile.providerId === 'inferway'),
     })
     setFetchedModels(profile.customModels)
     setFormError('')
@@ -223,6 +232,7 @@ export function KeyVaultModal({
       customModels: fetchedModels.length > 0 ? fetchedModels.slice(0, 60) : (existing?.customModels ?? []),
       enabled: existing?.enabled ?? true,
       pinned: existing?.pinned ?? false,
+      uncensored: form.uncensored,
       useProxy: form.useProxy,
       createdAt: existing?.createdAt ?? Date.now(),
       lastUsedAt: existing?.lastUsedAt,
@@ -376,6 +386,17 @@ export function KeyVaultModal({
                                 <span className="rounded-md bg-[var(--ux-surface-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ux-text-secondary)]">
                                   {preset.shortName}
                                 </span>
+                                {(profile.uncensored ||
+                                  profile.providerId === 'gradio' ||
+                                  profile.providerId === 'inferway') && (
+                                  <span
+                                    className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 sm:px-2 py-0.5 text-[10px] font-semibold text-amber-400"
+                                    title="Uncensored — Gemini Decision 2 bypassed"
+                                  >
+                                    <ShieldOff className="h-2.5 w-2.5" />
+                                    <span className="hidden sm:inline">Uncensored</span>
+                                  </span>
+                                )}
                                 {isActive && (
                                   <span className="rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10px] font-semibold text-indigo-400">
                                     Active
@@ -830,6 +851,25 @@ export function KeyVaultModal({
                   </p>
                 )}
               </div>
+
+              {/* Uncensored key toggle */}
+              <label className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] p-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.uncensored}
+                  onChange={(e) => setForm((p) => ({ ...p, uncensored: e.target.checked }))}
+                  className="mt-0.5 accent-amber-500"
+                />
+                <div className="text-xs">
+                  <div className="font-medium text-[var(--ux-text)]">
+                    Mark API key as Uncensored
+                  </div>
+                  <div className="text-[11px] text-[var(--ux-text-muted)]">
+                    Never sends prompts using this key through Gemini Decision 2 (auto-search or
+                    reranking).
+                  </div>
+                </div>
+              </label>
 
               {/* Local proxy toggle */}
               <label className="flex items-start gap-2.5 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-bg)]/50 p-3 cursor-pointer">

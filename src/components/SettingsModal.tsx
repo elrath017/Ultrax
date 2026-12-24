@@ -7,11 +7,13 @@ import {
   Globe,
   Loader2,
   Settings,
+  ShieldOff,
   Trash2,
   Upload,
   X,
 } from 'lucide-react'
 import { useRef, useState, type ChangeEvent } from 'react'
+import { testDecision2Api } from '../lib/decisionClient'
 import { performExaSearch, performTavilySearch } from '../lib/webSearch'
 import type {
   AppSettings,
@@ -26,9 +28,12 @@ interface SettingsModalProps {
   isOpen: boolean
   settings: AppSettings
   searchConfig: WebSearchConfig
+  helperGeminiKey: string
+  fallbackGeminiKey?: string
   onClose: () => void
   onChange: (next: AppSettings) => void
   onChangeSearchConfig: (next: WebSearchConfig) => void
+  onChangeHelperGeminiKey: (next: string) => void
   onExportAll: (includeKeys: boolean) => void
   onImportAll: (bundle: ExportBundle) => void
   onClearAllData: () => void
@@ -38,9 +43,12 @@ export function SettingsModal({
   isOpen,
   settings,
   searchConfig,
+  helperGeminiKey,
+  fallbackGeminiKey,
   onClose,
   onChange,
   onChangeSearchConfig,
+  onChangeHelperGeminiKey,
   onExportAll,
   onImportAll,
   onClearAllData,
@@ -51,6 +59,11 @@ export function SettingsModal({
   const [confirmClear, setConfirmClear] = useState(false)
   const [showTavilyKey, setShowTavilyKey] = useState(false)
   const [showExaKey, setShowExaKey] = useState(false)
+  const [showHelperGeminiKey, setShowHelperGeminiKey] = useState(false)
+  const [testingHelperKey, setTestingHelperKey] = useState(false)
+  const [helperKeyTestMsg, setHelperKeyTestMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [testingDecision, setTestingDecision] = useState(false)
+  const [decisionTestMsg, setDecisionTestMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [testingSearch, setTestingSearch] = useState<'tavily' | 'exa' | null>(null)
   const [searchTestMsg, setSearchTestMsg] = useState<{
     provider: 'tavily' | 'exa'
@@ -238,6 +251,213 @@ export function SettingsModal({
                   />
                 </label>
               </div>
+            </div>
+          </div>
+
+          {/* Gemini Decision 2 (Smart Helpers + Global Ultimate ON/OFF) */}
+          <div className="space-y-3">
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--ux-text-muted)]">
+              <ShieldOff className="h-3.5 w-3.5 text-indigo-400" />
+              Gemini Decision 2 (Smart Helpers)
+            </h3>
+
+            <div className="rounded-2xl border border-[var(--ux-border)] bg-[var(--ux-bg)]/45 p-4 space-y-3">
+              <label className="flex items-start justify-between gap-3 text-xs cursor-pointer">
+                <div>
+                  <div className="font-semibold text-[var(--ux-text)]">
+                    Enable Decision 2 globally (Master Switch)
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--ux-text-muted)] leading-snug">
+                    Turn OFF to completely stop all Decision 2 calls everywhere. Even when ON, it
+                    never runs on HF Gradio Spaces, Inferway, image models, or any key/chat marked{' '}
+                    <strong>Uncensored</strong>.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.decisionModelEnabled}
+                  onChange={(e) =>
+                    onChange({ ...settings, decisionModelEnabled: e.target.checked })
+                  }
+                  className="mt-0.5 h-4 w-4 accent-indigo-500 shrink-0"
+                />
+              </label>
+
+              <div
+                className={`space-y-2.5 border-t border-[var(--ux-border)] pt-3 ${
+                  settings.decisionModelEnabled ? '' : 'opacity-45 pointer-events-none'
+                }`}
+              >
+                <label className="flex items-center justify-between gap-3 text-xs cursor-pointer">
+                  <div>
+                    <div className="font-medium text-[var(--ux-text)]">
+                      Auto web search &amp; freshness
+                    </div>
+                    <div className="text-[11px] text-[var(--ux-text-muted)]">
+                      Automatically detects when live Tavily/Exa search is needed (~150 ms)
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.decisionAutoSearch}
+                    onChange={(e) =>
+                      onChange({ ...settings, decisionAutoSearch: e.target.checked })
+                    }
+                    className="h-4 w-4 accent-indigo-500 shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 text-xs cursor-pointer">
+                  <div>
+                    <div className="font-medium text-[var(--ux-text)]">
+                      Rerank &amp; filter search results
+                    </div>
+                    <div className="text-[11px] text-[var(--ux-text-muted)]">
+                      Drops irrelevant/stale snippets before sending context to the AI
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.decisionRerankSearch}
+                    onChange={(e) =>
+                      onChange({ ...settings, decisionRerankSearch: e.target.checked })
+                    }
+                    className="h-4 w-4 accent-indigo-500 shrink-0"
+                  />
+                </label>
+              </div>
+              {/* Dedicated Gemini API key for naming & Decision 2 */}
+              <div className="border-t border-[var(--ux-border)] pt-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
+                  <label className="font-medium text-[var(--ux-text)]">
+                    Dedicated Gemini Key{' '}
+                    <span className="font-normal text-[var(--ux-text-muted)]">
+                      (naming &amp; Decision 2)
+                    </span>
+                  </label>
+                  <a
+                    href="https://aistudio.google.com/apikey"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:underline shrink-0"
+                  >
+                    Get free key
+                    <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <input
+                      type={showHelperGeminiKey ? 'text' : 'password'}
+                      value={helperGeminiKey}
+                      onChange={(e) => {
+                        onChangeHelperGeminiKey(e.target.value)
+                        setHelperKeyTestMsg(null)
+                      }}
+                      placeholder="AIzaSy… (optional)"
+                      autoComplete="off"
+                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 pr-9 text-base sm:text-xs font-mono text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-indigo-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowHelperGeminiKey((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--ux-text-muted)] hover:text-[var(--ux-text)] cursor-pointer"
+                    >
+                      {showHelperGeminiKey ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!helperGeminiKey.trim() || testingHelperKey}
+                    onClick={async () => {
+                      setTestingHelperKey(true)
+                      setHelperKeyTestMsg(null)
+                      try {
+                        const res = await fetch(
+                          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(helperGeminiKey.trim())}`,
+                        )
+                        if (res.ok) {
+                          setHelperKeyTestMsg({
+                            ok: true,
+                            text: 'Valid Gemini key! Will be used for chat naming & Decision 2.',
+                          })
+                        } else {
+                          const txt = await res.text().catch(() => '')
+                          setHelperKeyTestMsg({
+                            ok: false,
+                            text: `HTTP ${res.status}: ${txt.slice(0, 120) || 'Invalid key'}`,
+                          })
+                        }
+                      } catch (err) {
+                        setHelperKeyTestMsg({
+                          ok: false,
+                          text: err instanceof Error ? err.message : 'Test failed.',
+                        })
+                      } finally {
+                        setTestingHelperKey(false)
+                      }
+                    }}
+                    className="rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-xs font-medium text-[var(--ux-text)] hover:bg-[var(--ux-surface-hover)] disabled:opacity-45 cursor-pointer shrink-0"
+                  >
+                    {testingHelperKey ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      'Test'
+                    )}
+                  </button>
+                </div>
+                {helperKeyTestMsg && (
+                  <div
+                    className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
+                      helperKeyTestMsg.ok
+                        ? 'bg-emerald-500/10 text-emerald-400'
+                        : 'bg-rose-500/10 text-rose-400'
+                    }`}
+                  >
+                    {helperKeyTestMsg.text}
+                  </div>
+                )}
+                <p className="text-[10.5px] leading-snug text-[var(--ux-text-muted)]">
+                  Encrypted inside your Cloud Vault (never plain settings). If empty, Ultrax falls
+                  back to a Gemini key from your API Key list.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <p className="text-[10.5px] leading-snug text-[var(--ux-text-muted)] flex-1 min-w-0">
+                  Uses <span className="font-mono">gemini-decision-2</span> (10K req/day free) for
+                  auto-search/reranking and Gemma 4 (→ Flash-Lite) for chat titles.
+                </p>
+                <button
+                  type="button"
+                  disabled={testingDecision || (!helperGeminiKey.trim() && !fallbackGeminiKey?.trim())}
+                  onClick={async () => {
+                    setTestingDecision(true)
+                    setDecisionTestMsg(null)
+                    const keyToUse = helperGeminiKey.trim() || fallbackGeminiKey?.trim() || ''
+                    const res = await testDecision2Api(keyToUse, settings.preferLocalProxy)
+                    setDecisionTestMsg(res)
+                    setTestingDecision(false)
+                  }}
+                  className="rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-medium text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-45 cursor-pointer shrink-0"
+                >
+                  {testingDecision ? 'Testing…' : 'Test Decision 2'}
+                </button>
+              </div>
+              {decisionTestMsg && (
+                <div
+                  className={`rounded-lg px-2.5 py-1.5 text-[11px] break-words ${
+                    decisionTestMsg.ok
+                      ? 'bg-emerald-500/10 text-emerald-400'
+                      : 'bg-rose-500/10 text-rose-400'
+                  }`}
+                >
+                  {decisionTestMsg.text}
+                </div>
+              )}
             </div>
           </div>
 

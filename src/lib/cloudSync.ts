@@ -29,11 +29,13 @@ export interface VaultPayloadV2 {
   version: 2
   profiles: ApiKeyProfile[]
   searchConfig?: WebSearchConfig
+  helperGeminiApiKey?: string
 }
 
 export interface DecryptedVaultContent {
   profiles: ApiKeyProfile[]
   searchConfig?: WebSearchConfig
+  helperGeminiApiKey?: string
 }
 
 function normalizeDecryptedVault(raw: unknown): DecryptedVaultContent {
@@ -45,6 +47,7 @@ function normalizeDecryptedVault(raw: unknown): DecryptedVaultContent {
     return {
       profiles: v2.profiles,
       searchConfig: v2.searchConfig,
+      helperGeminiApiKey: v2.helperGeminiApiKey,
     }
   }
   throw new Error('Decrypted vault format is invalid.')
@@ -92,6 +95,7 @@ function sanitizeConversationForCloud(conv: Conversation): Record<string, unknow
     messages: sanitizedMessages,
     systemPrompt: (conv.systemPrompt || '').slice(0, 10000),
     pinned: Boolean(conv.pinned),
+    uncensored: Boolean(conv.uncensored),
     createdAt: conv.createdAt,
     updatedAt: conv.updatedAt,
   }
@@ -239,6 +243,7 @@ export async function saveEncryptedVaultToCloud(
   keyProfiles: ApiKeyProfile[],
   passphrase: string,
   searchConfig?: WebSearchConfig,
+  helperGeminiApiKey?: string,
 ): Promise<{ blob: EncryptedVaultBlob; handle: UnlockedVaultHandle }> {
   const db = getFirebaseDb()
   if (!db) {
@@ -248,6 +253,7 @@ export async function saveEncryptedVaultToCloud(
     version: 2,
     profiles: keyProfiles,
     searchConfig,
+    helperGeminiApiKey: helperGeminiApiKey?.trim() ?? '',
   }
   const { blob, handle } = await encryptVaultData(payload, passphrase, keyProfiles.length)
   const ref = doc(db, 'users', userId, 'vault', 'apiKeys')
@@ -256,7 +262,7 @@ export async function saveEncryptedVaultToCloud(
 }
 
 /**
- * Re-encrypts and uploads API keys (and search keys) using an already-unlocked
+ * Re-encrypts and uploads API keys (plus search & helper Gemini keys) using an already-unlocked
  * non-extractable CryptoKey.
  */
 export async function saveEncryptedVaultWithHandle(
@@ -264,6 +270,7 @@ export async function saveEncryptedVaultWithHandle(
   keyProfiles: ApiKeyProfile[],
   handle: UnlockedVaultHandle,
   searchConfig?: WebSearchConfig,
+  helperGeminiApiKey?: string,
 ): Promise<EncryptedVaultBlob> {
   const db = getFirebaseDb()
   if (!db) {
@@ -273,6 +280,7 @@ export async function saveEncryptedVaultWithHandle(
     version: 2,
     profiles: keyProfiles,
     searchConfig,
+    helperGeminiApiKey: helperGeminiApiKey?.trim() ?? '',
   }
   const blob = await encryptWithVaultHandle(payload, handle, keyProfiles.length)
   const ref = doc(db, 'users', userId, 'vault', 'apiKeys')

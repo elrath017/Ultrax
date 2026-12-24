@@ -454,8 +454,13 @@ async function callOpenAIImageGeneration(args: {
     n: 1,
     size: '1024x1024',
   }
+  // Request base64 inline for Inferway so CORS never blocks saving the image
+  // into IndexedDB + Firestore (and temporary PNG links can never expire).
+  if (profile.providerId === 'inferway') {
+    body.response_format = 'b64_json'
+  }
 
-  const response = await smartFetch(
+  let response = await smartFetch(
     url,
     {
       method: 'POST',
@@ -465,6 +470,21 @@ async function callOpenAIImageGeneration(args: {
     },
     useProxy,
   )
+
+  // If an endpoint rejects response_format, retry once without it
+  if (!response.ok && response.status === 400 && body.response_format) {
+    delete body.response_format
+    response = await smartFetch(
+      url,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal,
+      },
+      useProxy,
+    )
+  }
 
   if (!response.ok) {
     const errMsg = await parseErrorMessage(response)
@@ -488,18 +508,18 @@ async function callOpenAIImageGeneration(args: {
     if (!revisedPrompt && entry.revised_prompt) {
       revisedPrompt = entry.revised_prompt
     }
-    if (entry.url && /^https?:\/\//i.test(entry.url)) {
-      media.push({
-        kind: 'image',
-        url: entry.url,
-        name: `${model.split('/').pop() || 'image'}-${i + 1}.png`,
-      })
-    } else if (entry.b64_json) {
+    if (entry.b64_json) {
       media.push({
         kind: 'image',
         url: entry.b64_json.startsWith('data:')
           ? entry.b64_json
           : `data:image/png;base64,${entry.b64_json}`,
+        name: `${model.split('/').pop() || 'image'}-${i + 1}.png`,
+      })
+    } else if (entry.url && /^https?:\/\//i.test(entry.url)) {
+      media.push({
+        kind: 'image',
+        url: entry.url,
         name: `${model.split('/').pop() || 'image'}-${i + 1}.png`,
       })
     }
@@ -510,7 +530,9 @@ async function callOpenAIImageGeneration(args: {
   }
 
   const content = revisedPrompt ? `*${revisedPrompt}*` : ''
-  callbacks.onChunk(content, '', undefined, media)
+  // Avoid pushing raw 1–2 MB base64 PNG into onChunk/localStorage before mediaStore
+  // compresses & stores it in IndexedDB + Firestore.
+  callbacks.onChunk(content, '')
   callbacks.onDone?.(content, '', undefined, media)
   return { content, reasoning: '', media }
 }
@@ -1449,7 +1471,7 @@ export async function fetchProviderModels(
           m.name &&
           (!m.supportedGenerationMethods ||
             m.supportedGenerationMethods.includes('generateContent')) &&
-          !/embedding|imagen|veo|tts|transcribe|whisper|aqa|robotics|computer-use/i.test(
+          !/embedding|imagen|veo|tts|transcribe|whisper|aqa|robotics|computer-use|omni|live|lyria|banana|genie|decision|deep-research|native-audio|antigravity|-image/i.test(
             m.name,
           ),
       )
@@ -1492,6 +1514,184 @@ export async function fetchProviderModels(
         !/whisper|prompt-guard|safeguard|orpheus|embedding|rerank|tts/i.test(id),
     )
     .sort()
+}
+
+const DEFAULT_GEMMA_TITLE_MODELS = [
+  'gemma-4-26b-a4b-it',
+  'gemma-4-31b-it',
+]
+
+function sanitizeGeneratedTitle(raw: string): string | null {
+  const firstLine = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean)
+  if (!firstLine) return null
+  const cleaned = firstLine
+    .replace(/^(title|chat title)\s*:\s*/i, '')
+    .replace(/^["'`*#_\s]+|["'`*#_\s.!?:;]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned || cleaned.length < 2) return null
+  return cleaned.length > 60 ? `${cleaned.slice(0, 57).trimEnd()}…` : cleaned
+}
+
+const discoveredGemmaCache = new Map<string, string[]>()
+
+async function getGemmaTitleCandidates(
+  geminiProfile: ApiKeyProfile,
+  baseUrl: string,
+  apiKey: string,
+  useProxy: boolean,
+): Promise<string[]> {
+  const fromProfile = geminiProfile.customModels.filter(
+    (id) => /^gemma-/i.test(id) && !/embedding|tts|audio/i.test(id),
+  )
+
+  let fromLive: string[] = discoveredGemmaCache.get(geminiProfile.id) ?? []
+  if (fromProfile.length === 0 && fromLive.length === 0) {
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 8000)
+    try {
+      const listRes = await smartFetch(
+        `${baseUrl}/models?key=${encodeURIComponent(apiKey)}`,
+        { method: 'GET', signal: controller.signal },
+        useProxy,
+      )
+      if (listRes.ok) {
+        const listJson = (await listRes.json()) as {
+          models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>
+        }
+        fromLive = (listJson.models ?? [])
+          .filter(
+            (m) =>
+              m.name &&
+              /gemma/i.test(m.name) &&
+              !/embedding|tts|audio/i.test(m.name) &&
+              (!m.supportedGenerationMethods ||
+                m.supportedGenerationMethods.includes('generateContent')),
+          )
+          .map((m) => (m.name ?? '').replace(/^models\//, ''))
+          .filter(Boolean)
+        if (fromLive.length > 0) {
+          discoveredGemmaCache.set(geminiProfile.id, fromLive)
+        }
+      }
+    } catch {
+      // Ignore list failure; fall back to defaults
+    } finally {
+      window.clearTimeout(timeout)
+    }
+  }
+
+  // Only keep real active Gemma models (prefers fast MoE 26B before dense 31B)
+  const discovered = Array.from(new Set([...fromProfile, ...fromLive]))
+  return discovered.length > 0
+    ? discovered.sort((a, b) => a.localeCompare(b))
+    : DEFAULT_GEMMA_TITLE_MODELS
+}
+
+/**
+ * Generates a concise 3–5 word conversation title using a hosted Gemma model
+ * on the user's Google Gemini API key. Fails silently (returns null).
+ */
+export async function generateChatTitleWithGemma(
+  geminiProfile: ApiKeyProfile,
+  userMessage: string,
+  assistantMessage: string,
+  preferLocalProxy = false,
+): Promise<string | null> {
+  const apiKey = geminiProfile.apiKey.trim()
+  if (geminiProfile.providerId !== 'gemini' || !apiKey) return null
+  const promptText = userMessage.trim()
+  if (!promptText) return null
+
+  const preset = getProviderPreset('gemini')
+  const baseUrl = normalizeBaseUrl(geminiProfile.baseUrl || preset.baseUrl)
+  const useProxy = shouldUseProxy(geminiProfile, preferLocalProxy)
+
+  const candidates = await getGemmaTitleCandidates(geminiProfile, baseUrl, apiKey, useProxy)
+  // Last-resort fallback only if all Gemma 4 models fail (e.g., transient HTTP 503 high demand)
+  const fallbackModel = 'gemini-3.5-flash-lite'
+  const orderedModels = candidates.includes(fallbackModel)
+    ? candidates
+    : [...candidates, fallbackModel]
+
+  const userSnippet = promptText.slice(0, 500)
+  const assistantSnippet = assistantMessage.trim().slice(0, 400)
+  const instruction = assistantSnippet
+    ? `Create a concise 3 to 5 word title summarizing this conversation. Return ONLY the title text, with no quotes, no markdown, and no punctuation at the end.\n\nUser: ${userSnippet}\nAssistant: ${assistantSnippet}`
+    : `Create a concise 3 to 5 word title summarizing this request. Return ONLY the title text, with no quotes, no markdown, and no punctuation at the end.\n\nRequest: ${userSnippet}`
+
+  for (const model of orderedModels) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController()
+      const timeout = window.setTimeout(() => controller.abort(), 15000)
+      try {
+        const cleanModel = model.replace(/^models\//, '')
+        const url = `${baseUrl}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`
+        const res = await smartFetch(
+          url,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: instruction }] }],
+              generationConfig: {
+                temperature: 0.2,
+                // Generous headroom so Gemma 4 internal thinking tokens never truncate the title
+                maxOutputTokens: /^gemma-4/i.test(cleanModel) ? 2048 : 64,
+              },
+            }),
+            signal: controller.signal,
+          },
+          useProxy,
+        )
+
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '')
+          console.warn(
+            `[Ultrax auto-title] ${cleanModel} attempt ${attempt + 1} failed (HTTP ${res.status}):`,
+            errText.slice(0, 180),
+          )
+          if (res.status === 401 || res.status === 403) return null
+          // Transient 503 high-demand spike: retry once after a short delay
+          if (res.status === 503 && attempt === 0) {
+            await new Promise((r) => window.setTimeout(r, 1200))
+            continue
+          }
+          break
+        }
+
+        const json = (await res.json()) as {
+          candidates?: Array<{
+            finishReason?: string
+            content?: {
+              parts?: Array<{ text?: string; thought?: boolean }>
+            }
+          }>
+        }
+        const parts = json.candidates?.[0]?.content?.parts ?? []
+        const text = parts
+          .filter((p) => p.text && !p.thought)
+          .map((p) => p.text)
+          .join('')
+        const title = sanitizeGeneratedTitle(text)
+        if (title) return title
+        console.warn(
+          `[Ultrax auto-title] ${cleanModel} returned empty title (finishReason=${json.candidates?.[0]?.finishReason ?? 'unknown'})`,
+        )
+        break
+      } catch (err) {
+        console.warn(`[Ultrax auto-title] ${model} attempt ${attempt + 1} error:`, err)
+        break
+      } finally {
+        window.clearTimeout(timeout)
+      }
+    }
+  }
+
+  return null
 }
 
 /**

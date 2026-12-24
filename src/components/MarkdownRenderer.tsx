@@ -250,6 +250,56 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
   )
 }
 
+function CopyableBlockquote({ children }: { children?: ReactNode }) {
+  const [copied, setCopied] = useState(false)
+  const rawText = extractText(children).replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+  const promptMatch = /^\s*(?:image\s+|video\s+|positive\s+|negative\s+)?prompt\s*:\s*/i.exec(rawText)
+  const isPromptQuote = Boolean(promptMatch)
+  const textToCopy = promptMatch ? rawText.slice(promptMatch[0].length).trim() : rawText
+
+  const handleCopy = async () => {
+    if (!textToCopy) return
+    try {
+      await navigator.clipboard.writeText(textToCopy)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // ignore clipboard failure
+    }
+  }
+
+  return (
+    <div className="group my-3.5 overflow-hidden rounded-r-xl border-l-[3px] border-indigo-500 bg-indigo-500/[0.06]">
+      <div className="flex items-center justify-between border-b border-[var(--ux-border)] px-3.5 py-1.5">
+        <span className="text-[11px] font-medium text-[var(--ux-text-muted)]">
+          {isPromptQuote ? 'Prompt' : 'Quote'}
+        </span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--ux-text-secondary)] transition hover:bg-indigo-500/15 hover:text-[var(--ux-text)] cursor-pointer"
+          title={isPromptQuote ? 'Copy prompt text (without "Prompt:" label)' : 'Copy text'}
+        >
+          {copied ? (
+            <>
+              <Check className="h-3 w-3 text-emerald-400" />
+              <span className="text-emerald-400">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              <span>{isPromptQuote ? 'Copy prompt' : 'Copy'}</span>
+            </>
+          )}
+        </button>
+      </div>
+      <div className="px-4 py-2.5 text-[var(--ux-text-secondary)] [&>p:first-child]:mt-0 [&>p:last-child]:mb-0">
+        {children}
+      </div>
+    </div>
+  )
+}
+
 interface MarkdownRendererProps {
   content: string
   isStreaming?: boolean
@@ -293,6 +343,9 @@ export function MarkdownRenderer({ content, isStreaming }: MarkdownRendererProps
                 {children}
               </a>
             )
+          },
+          blockquote({ children }) {
+            return <CopyableBlockquote>{children}</CopyableBlockquote>
           },
         }}
       >

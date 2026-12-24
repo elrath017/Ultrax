@@ -1,4 +1,4 @@
-import type { ProviderId, ProviderPreset } from '../types/chat'
+import type { ApiKeyProfile, ProviderId, ProviderPreset } from '../types/chat'
 
 export const PROVIDER_PRESETS: Record<ProviderId, ProviderPreset> = {
   gemini: {
@@ -20,7 +20,10 @@ export const PROVIDER_PRESETS: Record<ProviderId, ProviderPreset> = {
       { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', free: true, reasoning: true, vision: true, contextWindow: '1M' },
       { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash', free: true, vision: true, contextWindow: '1M' },
       { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', free: true, vision: true, contextWindow: '1M' },
+      { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite', free: true, vision: true, contextWindow: '1M' },
       { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', free: true, reasoning: true, vision: true, contextWindow: '1M' },
+      { id: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B', free: true, reasoning: true },
+      { id: 'gemma-4-31b-it', label: 'Gemma 4 31B', free: true, reasoning: true },
       { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Paid)', reasoning: true, vision: true, contextWindow: '1M' },
       { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Paid)', reasoning: true, vision: true, contextWindow: '1M' },
     ],
@@ -383,5 +386,69 @@ export function resolveActiveModelId(providerId: ProviderId, modelId: string): s
   const map = DEPRECATED_MODEL_REPLACEMENTS[providerId]
   if (!map) return modelId
   return map[modelId] ?? modelId
+}
+
+/**
+ * Returns whether a model ID (preset or live-synced) is usable on the provider's free tier.
+ */
+export function isModelFree(providerId: ProviderId, modelId: string): boolean {
+  const cleanId = modelId.trim().toLowerCase()
+  if (!cleanId) return false
+  const preset = getProviderPreset(providerId)
+  const exactMeta = preset.models.find((m) => m.id.toLowerCase() === cleanId)
+  if (exactMeta) return Boolean(exactMeta.free)
+
+  if (providerId === 'gemini') {
+    // Exact verified Google AI Studio free-tier text-out allowlist (excludes 0/0/0 paid models
+    // like gemini-omni-1.2-flash, gemini-2.0-flash, gemini-2.0-flash-lite, neon, carbon, pro, etc.)
+    const baseId = cleanId.replace(/^models\//, '')
+    if (/^gemma-4-(26b-a4b|31b)-it$/i.test(baseId)) return true
+    if (
+      /^(gemini-4-hydrogen|gemini-helium|gemini-3\.8-flash|gemini-3\.6-flash|gemini-3\.5-flash-lite|gemini-3\.1-flash-lite|gemini-3-flash|gemini-2\.5-flash-lite)(-(preview|latest|\d{3}))?$/i.test(
+        baseId,
+      )
+    ) {
+      return true
+    }
+    return false
+  }
+
+  if (providerId === 'openrouter') {
+    return cleanId === 'openrouter/free' || cleanId.endsWith(':free')
+  }
+
+  if (providerId === 'ollama' || providerId === 'gradio') return true
+  return false
+}
+
+/**
+ * Builds a unique model ID list for an API key with FREE models always grouped at the top
+ * (curated preset free models first, then synced free models, then paid/other models).
+ */
+export function getSortedProviderModelIds(profile: ApiKeyProfile): string[] {
+  const preset = getProviderPreset(profile.providerId)
+  const presetOrder = new Map<string, number>()
+  preset.models.forEach((m, idx) => presetOrder.set(m.id, idx))
+
+  const unique = Array.from(
+    new Set([
+      ...preset.models.map((m) => m.id),
+      profile.defaultModel,
+      ...profile.customModels,
+    ]),
+  ).filter(Boolean)
+
+  return unique.sort((a, b) => {
+    const aFree = isModelFree(profile.providerId, a) ? 0 : 1
+    const bFree = isModelFree(profile.providerId, b) ? 0 : 1
+    if (aFree !== bFree) return aFree - bFree
+
+    const aPresetIdx = presetOrder.get(a)
+    const bPresetIdx = presetOrder.get(b)
+    if (aPresetIdx !== undefined && bPresetIdx !== undefined) return aPresetIdx - bPresetIdx
+    if (aPresetIdx !== undefined) return -1
+    if (bPresetIdx !== undefined) return 1
+    return a.localeCompare(b)
+  })
 }
 
