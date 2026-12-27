@@ -241,6 +241,10 @@ export function App() {
   generatingChatIdsRef.current = generatingChatIds
   const activeKeyIdRef = useRef<string | null>(activeKeyId)
   activeKeyIdRef.current = activeKeyId
+  const activeChatIdRef = useRef<string | null>(activeChatId)
+  useEffect(() => {
+    activeChatIdRef.current = activeChatId
+  }, [activeChatId])
   const conversationsRef = useRef<Conversation[]>(conversations)
   conversationsRef.current = conversations
   const temporaryChatRef = useRef<Conversation | null>(temporaryChat)
@@ -812,18 +816,6 @@ export function App() {
     }
   }, [activeKey, activeModel])
 
-  // Global keyboard shortcuts
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        handleNewChat()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  })
-
   const isActiveChatGenerating = Boolean(
     activeConversation && generatingChatIds.has(activeConversation.id),
   )
@@ -926,6 +918,18 @@ export function App() {
     setActiveChatId(null)
     shouldAutoScrollRef.current = true
   }, [abortChatGeneration])
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        handleNewChat()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [handleNewChat])
 
   const handleToggleTemporaryChat = useCallback(() => {
     if (temporaryChatRef.current) {
@@ -1558,8 +1562,10 @@ export function App() {
             showToast(
               `${targetKey.label} hit rate limit — handing context to ${fallback.label}`,
             )
-            setActiveKeyId(fallback.id)
-            setActiveModel(fallback.defaultModel)
+            if (convSnapshot.id === activeChatIdRef.current) {
+              setActiveKeyId(fallback.id)
+              setActiveModel(fallback.defaultModel)
+            }
             await runGeneration(
               convSnapshot,
               fallback,
@@ -2065,14 +2071,38 @@ export function App() {
   )
 
   const handleClearAllData = useCallback(() => {
+    for (const ctrl of abortControllersRef.current.values()) {
+      ctrl.abort()
+    }
+    abortControllersRef.current.clear()
+    setGeneratingChatIds(new Set())
     setConversations([])
+    setTemporaryChat(null)
+    temporaryChatRef.current = null
+    setIsTemporaryMode(false)
+    setVaultHandle(null)
+    vaultHandleRef.current = null
+    lastSyncedVaultFpRef.current = null
+    lastAppliedVaultCipherRef.current = null
     setKeyProfiles([])
     setSettings(DEFAULT_SETTINGS)
     setSearchConfig(DEFAULT_SEARCH_CONFIG)
+    setHelperGeminiKey('')
+    setCursorGlowEnabled(true)
     setActiveChatId(null)
     setActiveKeyId(null)
     setActiveModel('')
+    lastPushedMapRef.current.clear()
+    knownSyncedIdsRef.current.clear()
     localStorage.clear()
+    if (typeof indexedDB !== 'undefined') {
+      try {
+        indexedDB.deleteDatabase('ultrax_media_db')
+        indexedDB.deleteDatabase('ultrax_vault_db')
+      } catch {
+        // ignore IndexedDB cleanup errors
+      }
+    }
     showToast('All local Ultrax data cleared')
   }, [showToast])
 

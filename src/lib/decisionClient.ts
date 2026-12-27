@@ -479,11 +479,13 @@ export async function evaluateModelRoutingDecision(
     signal,
   )
 
-  const rawTier = getTopChoice(response?.answers?.tier)
-  const tier: PromptComplexityTier =
-    rawTier === 'simple' || rawTier === 'balanced' || rawTier === 'complex'
-      ? rawTier
-      : 'balanced'
+  const tierAnswer = response?.answers?.tier
+  if (!tierAnswer) return null
+  const rawTier = getTopChoice(tierAnswer)
+  if (rawTier !== 'simple' && rawTier !== 'balanced' && rawTier !== 'complex') {
+    return null
+  }
+  const tier: PromptComplexityTier = rawTier
 
   const chosenModel = pickBestModelForTier(activeKey, currentModel, tier)
   if (!chosenModel || chosenModel === currentModel) return null

@@ -54,6 +54,26 @@ function normalizeDecryptedVault(raw: unknown): DecryptedVaultContent {
 }
 
 /**
+ * Recursively strips `undefined` values so Firestore never rejects nested objects
+ * (e.g. `sources[].publishedDate` or `switchMeta.from*`).
+ */
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v)
+      }
+    }
+    return out as T
+  }
+  return value
+}
+
+/**
  * Strips heavy base64 image data from Firestore copies so conversations stay
  * well below Firestore's 1 MiB document limit while keeping text & code files.
  */
@@ -64,6 +84,7 @@ function sanitizeConversationForCloud(conv: Conversation): Record<string, unknow
     .map((m) => {
       const cleaned: ChatMessage = {
         ...m,
+        content: typeof m.content === 'string' && m.content.length > 500000 ? m.content.slice(0, 500000) : m.content,
         isStreaming: false,
       }
       if (m.attachments && m.attachments.length > 0) {
@@ -83,10 +104,7 @@ function sanitizeConversationForCloud(conv: Conversation): Record<string, unknow
             : item,
         )
       }
-      // Remove undefined fields so Firestore accepts the object cleanly
-      return Object.fromEntries(
-        Object.entries(cleaned).filter(([, v]) => v !== undefined),
-      ) as unknown as ChatMessage
+      return stripUndefinedDeep(cleaned)
     })
 
   const payload: Record<string, unknown> = {
@@ -105,10 +123,10 @@ function sanitizeConversationForCloud(conv: Conversation): Record<string, unknow
     payload.rollingSummary = conv.rollingSummary.slice(0, 20000)
   }
   if (conv.activeKeyProfileId) {
-    payload.activeKeyProfileId = conv.activeKeyProfileId
+    payload.activeKeyProfileId = conv.activeKeyProfileId.slice(0, 128)
   }
   if (conv.activeModel) {
-    payload.activeModel = conv.activeModel
+    payload.activeModel = conv.activeModel.slice(0, 200)
   }
 
   return payload
@@ -217,7 +235,7 @@ export async function pushSettingsToCloud(
   if (!db) return
   const ref = doc(db, 'users', userId)
   const payload: Record<string, unknown> = {
-    settings,
+    settings: stripUndefinedDeep(settings),
     updatedAt: Date.now(),
   }
   if (email) payload.email = email

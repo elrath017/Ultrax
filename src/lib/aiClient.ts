@@ -1320,6 +1320,7 @@ async function callGradioSpaceOnce(args: {
       ? endpoint.trim()
       : `/${endpoint.trim()}`
     : '/respond'
+  let postTargetUrl = ''
   let initRes: Response
 
   try {
@@ -1359,8 +1360,9 @@ async function callGradioSpaceOnce(args: {
 
     const fnName = chosenEndpoint.replace(/^\/+/, '')
 
+    postTargetUrl = `${spaceUrl}${prefix}/call/${encodeURIComponent(fnName)}`
     initRes = await smartFetch(
-      `${spaceUrl}${prefix}/call/${encodeURIComponent(fnName)}`,
+      postTargetUrl,
       {
         method: 'POST',
         headers,
@@ -1371,8 +1373,9 @@ async function callGradioSpaceOnce(args: {
     )
 
     if (initRes.status === 404 && prefix === '/gradio_api') {
+      postTargetUrl = `${spaceUrl}/call/${encodeURIComponent(fnName)}`
       initRes = await smartFetch(
-        `${spaceUrl}/call/${encodeURIComponent(fnName)}`,
+        postTargetUrl,
         {
           method: 'POST',
           headers,
@@ -1440,7 +1443,8 @@ async function callGradioSpaceOnce(args: {
     streamController.abort()
   }, maxTotalMs)
 
-  const streamBase = initRes.url.replace(/\/+$/, '')
+  // Derive SSE base from the real upstream URL (not initRes.url, which points to /api/proxy when proxied)
+  const streamBase = (useProxy ? postTargetUrl : initRes.url || postTargetUrl).replace(/\/+$/, '')
   let latestRaw = ''
   let latestMedia: GeneratedMedia[] = []
 

@@ -41,6 +41,7 @@ function localApiProxyPlugin(): Plugin {
             'authorization',
             'content-type',
             'x-api-key',
+            'x-goog-api-key',
             'anthropic-version',
             'anthropic-dangerous-direct-browser-access',
             'http-referer',
