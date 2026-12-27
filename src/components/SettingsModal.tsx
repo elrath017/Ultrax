@@ -7,6 +7,7 @@ import {
   EyeOff,
   Globe,
   Loader2,
+  Lock,
   Palette,
   Settings,
   ShieldOff,
@@ -34,11 +35,17 @@ interface SettingsModalProps {
   helperGeminiKey: string
   fallbackGeminiKey?: string
   cursorGlowEnabled: boolean
+  chatVaultEnabled: boolean
+  hasChatVaultPin: boolean
+  vaultedChatCount: number
   onClose: () => void
   onChange: (next: AppSettings) => void
   onChangeSearchConfig: (next: WebSearchConfig) => void
   onChangeHelperGeminiKey: (next: string) => void
   onToggleCursorGlow: (enabled: boolean) => void
+  onSaveChatVaultPin: (pin: string) => Promise<void>
+  onToggleChatVaultEnabled: (enabled: boolean) => void
+  onClearChatVault: () => Promise<void>
   onExportAll: (includeKeys: boolean) => void
   onImportAll: (bundle: ExportBundle) => void
   onClearAllData: () => void
@@ -51,11 +58,17 @@ export function SettingsModal({
   helperGeminiKey,
   fallbackGeminiKey,
   cursorGlowEnabled,
+  chatVaultEnabled,
+  hasChatVaultPin,
+  vaultedChatCount,
   onClose,
   onChange,
   onChangeSearchConfig,
   onChangeHelperGeminiKey,
   onToggleCursorGlow,
+  onSaveChatVaultPin,
+  onToggleChatVaultEnabled,
+  onClearChatVault,
   onExportAll,
   onImportAll,
   onClearAllData,
@@ -64,6 +77,11 @@ export function SettingsModal({
   const [importStatus, setImportStatus] = useState('')
   const [includeKeysOnExport, setIncludeKeysOnExport] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
+  const [vaultPin, setVaultPin] = useState('')
+  const [vaultPinConfirm, setVaultPinConfirm] = useState('')
+  const [vaultMsg, setVaultMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [confirmClearVault, setConfirmClearVault] = useState(false)
+  const [clearingVault, setClearingVault] = useState(false)
   const [showTavilyKey, setShowTavilyKey] = useState(false)
   const [showExaKey, setShowExaKey] = useState(false)
   const [showHelperGeminiKey, setShowHelperGeminiKey] = useState(false)
@@ -903,6 +921,146 @@ export function SettingsModal({
               placeholder="Applied to all chats and every provider (e.g. 'Be concise and explain code clearly.')"
               className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] p-3 text-xs text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-red-600 focus:outline-none"
             />
+          </div>
+
+          {/* Private PIN-Protected Chat Vault */}
+          <div className="space-y-3">
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--ux-text-muted)]">
+              <Lock className="h-3.5 w-3.5 text-red-400" />
+              Private Chat Vault
+            </h3>
+            <div className="rounded-2xl border border-[var(--ux-border)] bg-[var(--ux-bg)]/45 p-4 space-y-3">
+              <label className="flex items-start justify-between gap-3 text-xs cursor-pointer">
+                <div>
+                  <div className="font-medium text-[var(--ux-text)]">
+                    Enable PIN-protected Vault
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--ux-text-muted)] leading-snug">
+                    Hidden inside <strong>Archived chats</strong> and only visible when enabled.
+                    Locked chats never appear in chat lists, search, or archive counts.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={chatVaultEnabled}
+                  onChange={(e) => {
+                    const next = e.target.checked
+                    if (next && !hasChatVaultPin) {
+                      setVaultMsg({ ok: false, text: 'Set a 4–8 digit numeric PIN below first.' })
+                    } else {
+                      setVaultMsg(null)
+                    }
+                    onToggleChatVaultEnabled(next)
+                  }}
+                  className="mt-0.5 h-4 w-4 accent-red-600 shrink-0"
+                />
+              </label>
+
+              {(chatVaultEnabled || !hasChatVaultPin) && (
+                <div className="space-y-2 border-t border-[var(--ux-border)] pt-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      maxLength={8}
+                      autoComplete="off"
+                      value={vaultPin}
+                      onChange={(e) => {
+                        setVaultPin(e.target.value.replace(/\D/g, '').slice(0, 8))
+                        setVaultMsg(null)
+                      }}
+                      placeholder={hasChatVaultPin ? 'New PIN (4–8 digits)' : 'Set PIN (4–8 digits)'}
+                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-base sm:text-xs font-mono text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      maxLength={8}
+                      autoComplete="off"
+                      value={vaultPinConfirm}
+                      onChange={(e) => {
+                        setVaultPinConfirm(e.target.value.replace(/\D/g, '').slice(0, 8))
+                        setVaultMsg(null)
+                      }}
+                      placeholder="Confirm PIN"
+                      className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2 text-base sm:text-xs font-mono text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={vaultPin.length < 4 || vaultPinConfirm.length < 4}
+                    onClick={async () => {
+                      if (vaultPin !== vaultPinConfirm) {
+                        setVaultMsg({ ok: false, text: 'PINs do not match.' })
+                        return
+                      }
+                      try {
+                        await onSaveChatVaultPin(vaultPin)
+                        setVaultPin('')
+                        setVaultPinConfirm('')
+                        setVaultMsg({ ok: true, text: 'Vault PIN saved & enabled.' })
+                      } catch (err) {
+                        setVaultMsg({
+                          ok: false,
+                          text: err instanceof Error ? err.message : 'Failed to save PIN.',
+                        })
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-45 cursor-pointer"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    {hasChatVaultPin ? 'Update Vault PIN' : 'Save PIN & Enable Vault'}
+                  </button>
+                </div>
+              )}
+
+              {vaultMsg && (
+                <p className={`text-[11px] ${vaultMsg.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {vaultMsg.text}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ux-border)] pt-3">
+                <span className="text-[11px] text-[var(--ux-text-muted)]">
+                  Permanently erases all vaulted chats &amp; images from this device and cloud.
+                </span>
+                {confirmClearVault ? (
+                  <button
+                    type="button"
+                    disabled={clearingVault}
+                    onClick={async () => {
+                      setClearingVault(true)
+                      try {
+                        await onClearChatVault()
+                        setConfirmClearVault(false)
+                        setVaultMsg({
+                          ok: true,
+                          text: 'Vault completely erased — no trace left locally or in cloud.',
+                        })
+                      } finally {
+                        setClearingVault(false)
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {clearingVault ? 'Erasing…' : 'Confirm erase vault'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={vaultedChatCount === 0}
+                    onClick={() => setConfirmClearVault(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/20 disabled:opacity-40 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Clear Vault
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
           {/* Data management */}

@@ -101,8 +101,10 @@ import {
   DEFAULT_SEARCH_CONFIG,
   DEFAULT_SETTINGS,
   exportConversationAsMarkdown,
+  hashVaultPin,
   loadActiveChatId,
   loadActiveKeyId,
+  loadChatVaultConfig,
   loadConversations,
   loadHelperGeminiKey,
   loadKeyProfiles,
@@ -111,6 +113,7 @@ import {
   loadSyncedChatIds,
   saveActiveChatId,
   saveActiveKeyId,
+  saveChatVaultConfig,
   saveConversations,
   saveHelperGeminiKey,
   saveKeyProfiles,
@@ -118,6 +121,8 @@ import {
   saveSettings,
   saveSyncedChatIds,
   triggerFileDownload,
+  verifyVaultPin,
+  type ChatVaultConfig,
 } from './lib/storage'
 import {
   formatSearchContextForPrompt,
@@ -198,6 +203,7 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings())
   const [searchConfig, setSearchConfig] = useState<WebSearchConfig>(() => loadSearchConfig())
   const [helperGeminiKey, setHelperGeminiKey] = useState<string>(() => loadHelperGeminiKey())
+  const [chatVaultConfig, setChatVaultConfig] = useState<ChatVaultConfig>(() => loadChatVaultConfig())
   const [activeChatId, setActiveChatId] = useState<string | null>(() => loadActiveChatId())
   const [isTemporaryMode, setIsTemporaryMode] = useState(false)
   const [temporaryChat, setTemporaryChat] = useState<Conversation | null>(null)
@@ -437,6 +443,10 @@ export function App() {
   useEffect(() => {
     saveHelperGeminiKey(helperGeminiKey)
   }, [helperGeminiKey])
+
+  useEffect(() => {
+    saveChatVaultConfig(chatVaultConfig)
+  }, [chatVaultConfig])
 
   useEffect(() => {
     try {
@@ -2082,6 +2092,91 @@ export function App() {
     [showToast],
   )
 
+  const handleSaveChatVaultPin = useCallback(async (pin: string) => {
+    if (!/^\d{4,8}$/.test(pin)) {
+      throw new Error('PIN must be 4 to 8 digits.')
+    }
+    const { hash, salt } = await hashVaultPin(pin)
+    setChatVaultConfig({ enabled: true, pinHash: hash, pinSalt: salt })
+  }, [])
+
+  const handleToggleChatVaultEnabled = useCallback((enabled: boolean) => {
+    setChatVaultConfig((prev) => ({ ...prev, enabled }))
+  }, [])
+
+  const handleVerifyVaultPin = useCallback(
+    async (pin: string) => verifyVaultPin(pin, chatVaultConfig),
+    [chatVaultConfig],
+  )
+
+  const handleToggleChatVault = useCallback(
+    (id: string) => {
+      const target = conversations.find((c) => c.id === id)
+      if (!target) return
+      const nextVaulted = !target.vaulted
+      updateConversation(id, (c) => ({
+        ...c,
+        vaulted: nextVaulted,
+        archived: true,
+        pinned: nextVaulted ? false : c.pinned,
+        updatedAt: Date.now(),
+      }))
+      if (nextVaulted && activeChatId === id) {
+        setActiveChatId(null)
+      }
+      showToast(
+        nextVaulted
+          ? 'Moved chat to Private Vault'
+          : 'Removed from Vault (moved to Archived)',
+      )
+    },
+    [conversations, activeChatId, updateConversation, showToast],
+  )
+
+  const handleClearChatVault = useCallback(async () => {
+    const vaultedChats = conversationsRef.current.filter((c) => Boolean(c.vaulted))
+    if (vaultedChats.length === 0) return
+    const vaultedIds = new Set(vaultedChats.map((c) => c.id))
+
+    // 1. Abort any active generations in vaulted chats
+    for (const id of vaultedIds) {
+      abortChatGeneration(id)
+      lastPushedMapRef.current.delete(id)
+      knownSyncedIdsRef.current.delete(id)
+    }
+
+    // 2. Remove from memory & active view immediately
+    setConversations((prev) => {
+      const remaining = prev.filter((c) => !vaultedIds.has(c.id))
+      saveConversations(remaining)
+      return remaining
+    })
+    if (activeChatId && vaultedIds.has(activeChatId)) {
+      setActiveChatId(null)
+      saveActiveChatId(null)
+    }
+
+    // 3. Permanently erase local IndexedDB media and Firestore docs/media (zero trace left)
+    await Promise.all(
+      Array.from(vaultedIds).map(async (id) => {
+        await deleteChatMediaLocally(id)
+      }),
+    )
+
+    if (cloudUser) {
+      saveSyncedChatIds(cloudUser.uid, knownSyncedIdsRef.current)
+      await Promise.all(
+        Array.from(vaultedIds).map(async (id) => {
+          await Promise.allSettled([
+            deleteConversationFromCloud(cloudUser.uid, id),
+            deleteChatMediaFromCloud(cloudUser.uid, id),
+          ])
+        }),
+      )
+    }
+    showToast(`Permanently erased ${vaultedChats.length} vaulted chat(s)`)
+  }, [activeChatId, cloudUser, abortChatGeneration, showToast])
+
   const handleClearAllData = useCallback(() => {
     for (const ctrl of abortControllersRef.current.values()) {
       ctrl.abort()
@@ -2100,6 +2195,7 @@ export function App() {
     setSettings(DEFAULT_SETTINGS)
     setSearchConfig(DEFAULT_SEARCH_CONFIG)
     setHelperGeminiKey('')
+    setChatVaultConfig({ enabled: false, pinHash: '', pinSalt: '' })
     setCursorGlowEnabled(true)
     setActiveChatId(null)
     setActiveKeyId(null)
@@ -2144,6 +2240,9 @@ export function App() {
         cloudUserEmail={cloudUser?.email ?? null}
         isTemporaryMode={isTemporaryMode}
         generatingChatIds={generatingChatIds}
+        chatVaultEnabled={chatVaultConfig.enabled}
+        hasChatVaultPin={Boolean(chatVaultConfig.pinHash && chatVaultConfig.pinSalt)}
+        onVerifyVaultPin={handleVerifyVaultPin}
         onCloseMobile={() => setSidebarOpen(false)}
         onNewChat={handleNewChat}
         onToggleTemporaryChat={handleToggleTemporaryChat}
@@ -2173,6 +2272,7 @@ export function App() {
               : 'Chat restored from archive',
           )
         }}
+        onToggleVault={handleToggleChatVault}
         onExportChat={handleExportChat}
         onDeleteChat={handleDeleteChat}
         onOpenKeyVault={() => {
@@ -2514,11 +2614,17 @@ export function App() {
               keyProfiles.find((k) => k.enabled && k.providerId === 'gemini' && k.apiKey.trim())?.apiKey ?? ''
             }
             cursorGlowEnabled={cursorGlowEnabled}
+            chatVaultEnabled={chatVaultConfig.enabled}
+            hasChatVaultPin={Boolean(chatVaultConfig.pinHash && chatVaultConfig.pinSalt)}
+            vaultedChatCount={conversations.filter((c) => Boolean(c.vaulted)).length}
             onClose={() => setSettingsOpen(false)}
             onChange={setSettings}
             onChangeSearchConfig={setSearchConfig}
             onChangeHelperGeminiKey={setHelperGeminiKey}
             onToggleCursorGlow={setCursorGlowEnabled}
+            onSaveChatVaultPin={handleSaveChatVaultPin}
+            onToggleChatVaultEnabled={handleToggleChatVaultEnabled}
+            onClearChatVault={handleClearChatVault}
             onExportAll={handleExportAll}
             onImportAll={handleImportAll}
             onClearAllData={handleClearAllData}

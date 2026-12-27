@@ -47,6 +47,7 @@ rules_version = '2';
 //   - activeModel: string (optional, <= 200 chars)
 //   - uncensored: bool (optional)
 //   - archived: bool (optional)
+//   - vaulted: bool (optional)
 //
 // Collection: users/{userId}/vault/{vaultId}
 // Document ID: strictly 'apiKeys' (all other vaultIds are denied)
@@ -219,7 +220,8 @@ service cloud.firestore {
           'activeKeyProfileId',
           'activeModel',
           'uncensored',
-          'archived'
+          'archived',
+          'vaulted'
         ]) &&
         hasRequiredFields(data, [
           'id',
@@ -246,7 +248,8 @@ service cloud.firestore {
         isValidOptionalString(data, 'activeKeyProfileId', 0, 128) &&
         isValidOptionalString(data, 'activeModel', 0, 200) &&
         (!('uncensored' in data) || data.uncensored is bool) &&
-        (!('archived' in data) || data.archived is bool);
+        (!('archived' in data) || data.archived is bool) &&
+        (!('vaulted' in data) || data.vaulted is bool);
     }
 
     // Validate users/{userId}/vault/apiKeys encrypted blob document

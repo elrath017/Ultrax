@@ -13,10 +13,57 @@ const STORAGE_KEYS = {
   settings: 'ultrax_settings_v1',
   searchConfig: 'ultrax_search_config_v1',
   helperGeminiKey: 'ultrax_helper_gemini_key_v1',
+  chatVaultConfig: 'ultrax_chat_vault_cfg_v1',
   activeChatId: 'ultrax_active_chat_id_v1',
   activeKeyId: 'ultrax_active_key_id_v1',
   syncedChatIdsPrefix: 'ultrax_synced_chat_ids_v1_',
 } as const
+
+export interface ChatVaultConfig {
+  enabled: boolean
+  pinHash: string
+  pinSalt: string
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+export async function hashVaultPin(
+  pin: string,
+  existingSalt?: string,
+): Promise<{ hash: string; salt: string }> {
+  const salt =
+    existingSalt ||
+    bytesToHex(crypto.getRandomValues(new Uint8Array(16)))
+  const encoded = new TextEncoder().encode(`${salt}:${pin}`)
+  const digest = await crypto.subtle.digest('SHA-256', encoded)
+  return { hash: bytesToHex(new Uint8Array(digest)), salt }
+}
+
+export async function verifyVaultPin(
+  pin: string,
+  cfg: ChatVaultConfig,
+): Promise<boolean> {
+  if (!cfg.pinHash || !cfg.pinSalt) return false
+  const { hash } = await hashVaultPin(pin, cfg.pinSalt)
+  return hash === cfg.pinHash
+}
+
+export function loadChatVaultConfig(): ChatVaultConfig {
+  const saved = safeRead<Partial<ChatVaultConfig>>(STORAGE_KEYS.chatVaultConfig, {})
+  return {
+    enabled: Boolean(saved.enabled),
+    pinHash: typeof saved.pinHash === 'string' ? saved.pinHash : '',
+    pinSalt: typeof saved.pinSalt === 'string' ? saved.pinSalt : '',
+  }
+}
+
+export function saveChatVaultConfig(cfg: ChatVaultConfig): boolean {
+  return safeWrite(STORAGE_KEYS.chatVaultConfig, cfg)
+}
 
 export const DEFAULT_SEARCH_CONFIG: WebSearchConfig = {
   provider: 'auto',

@@ -107,6 +107,9 @@ export function Composer({
     : 'Search'
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<Attachment[]>([])
+  const isTouchDevice =
+    typeof window !== 'undefined' &&
+    (window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0)
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   const [gradioMenuTab, setGradioMenuTab] = useState<GradioSpaceCategory>('chat')
   const [customModel, setCustomModel] = useState('')
@@ -161,6 +164,9 @@ export function Composer({
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // On phones/touch devices, Enter inserts a newline (like Shift+Enter)
+    // and only the Send arrow button submits the query.
+    if (isTouchDevice) return
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       handleSubmit()
@@ -306,6 +312,7 @@ export function Composer({
         <textarea
           ref={textareaRef}
           rows={1}
+          enterKeyHint={isTouchDevice ? 'enter' : 'send'}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={handleKeyDown}

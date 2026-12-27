@@ -6,6 +6,7 @@ import {
   Cloud,
   Download,
   KeyRound,
+  Lock,
   MessageSquareDashed,
   MessageSquarePlus,
   Moon,
@@ -17,6 +18,7 @@ import {
   Settings,
   Sun,
   Trash2,
+  Unlock,
   X,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -34,6 +36,9 @@ interface SidebarProps {
   cloudUserEmail?: string | null
   isTemporaryMode?: boolean
   generatingChatIds?: Set<string>
+  chatVaultEnabled?: boolean
+  hasChatVaultPin?: boolean
+  onVerifyVaultPin?: (pin: string) => Promise<boolean>
   onCloseMobile: () => void
   onNewChat: () => void
   onToggleTemporaryChat?: () => void
@@ -41,6 +46,7 @@ interface SidebarProps {
   onRenameChat: (id: string, title: string) => void
   onTogglePin: (id: string) => void
   onToggleArchive: (id: string) => void
+  onToggleVault?: (id: string) => void
   onExportChat: (id: string) => void
   onDeleteChat: (id: string) => void
   onOpenKeyVault: () => void
@@ -100,6 +106,9 @@ export function Sidebar({
   cloudUserEmail,
   isTemporaryMode = false,
   generatingChatIds,
+  chatVaultEnabled = false,
+  hasChatVaultPin = false,
+  onVerifyVaultPin,
   onCloseMobile,
   onNewChat,
   onToggleTemporaryChat,
@@ -107,6 +116,7 @@ export function Sidebar({
   onRenameChat,
   onTogglePin,
   onToggleArchive,
+  onToggleVault,
   onExportChat,
   onDeleteChat,
   onOpenKeyVault,
@@ -117,6 +127,10 @@ export function Sidebar({
 }: SidebarProps) {
   const [search, setSearch] = useState('')
   const [showArchived, setShowArchived] = useState(false)
+  const [showVault, setShowVault] = useState(false)
+  const [vaultUnlocked, setVaultUnlocked] = useState(false)
+  const [vaultPinInput, setVaultPinInput] = useState('')
+  const [vaultPinError, setVaultPinError] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
   const [themeMenuOpen, setThemeMenuOpen] = useState(false)
@@ -140,18 +154,51 @@ export function Sidebar({
     }
   }, [themeMenuOpen])
 
+  // Auto-lock & hide Vault if user disables it from Settings
+  useEffect(() => {
+    if (!chatVaultEnabled) {
+      setShowVault(false)
+      setVaultUnlocked(false)
+      setVaultPinInput('')
+      setVaultPinError('')
+    }
+  }, [chatVaultEnabled])
+
+  const lockVault = () => {
+    setShowVault(false)
+    setVaultUnlocked(false)
+    setVaultPinInput('')
+    setVaultPinError('')
+  }
+
+  const handleUnlockVaultSubmit = async () => {
+    if (!onVerifyVaultPin || !vaultPinInput.trim()) return
+    const ok = await onVerifyVaultPin(vaultPinInput.trim())
+    if (ok) {
+      setVaultUnlocked(true)
+      setVaultPinInput('')
+      setVaultPinError('')
+    } else {
+      setVaultPinError('Incorrect PIN')
+      setVaultPinInput('')
+    }
+  }
+
   const archivedCount = useMemo(
-    () => conversations.filter((c) => !c.temporary && c.messages.length > 0 && c.archived).length,
+    () =>
+      conversations.filter(
+        (c) => !c.temporary && c.messages.length > 0 && c.archived && !c.vaulted,
+      ).length,
     [conversations],
   )
 
   const filtered = useMemo(() => {
-    const base = conversations.filter(
-      (c) =>
-        !c.temporary &&
-        c.messages.length > 0 &&
-        (showArchived ? Boolean(c.archived) : !c.archived),
-    )
+    const base = conversations.filter((c) => {
+      if (c.temporary || c.messages.length === 0) return false
+      if (showVault) return vaultUnlocked && Boolean(c.vaulted)
+      if (showArchived) return Boolean(c.archived) && !c.vaulted
+      return !c.archived && !c.vaulted
+    })
     const q = search.trim().toLowerCase()
     if (!q) return base
     return base.filter(
@@ -159,7 +206,7 @@ export function Sidebar({
         c.title.toLowerCase().includes(q) ||
         c.messages.some((m) => m.content.toLowerCase().includes(q)),
     )
-  }, [conversations, search, showArchived])
+  }, [conversations, search, showArchived, showVault, vaultUnlocked])
 
   const groups = useMemo(() => groupConversations(filtered), [filtered])
 
@@ -249,51 +296,156 @@ export function Sidebar({
 
         {/* Search */}
         <div className="px-3 pb-2.5 space-y-2">
-          {showArchived && (
-            <button
-              type="button"
-              onClick={() => setShowArchived(false)}
-              className="flex w-full items-center gap-2 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ux-text-secondary)] transition hover:border-red-600/40 hover:text-[var(--ux-text)] cursor-pointer"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Back to chats</span>
-              <span className="ml-auto rounded-full bg-[var(--ux-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ux-text-muted)]">
-                Archived
-              </span>
-            </button>
-          )}
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ux-text-muted)]" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={showArchived ? 'Search archived…' : 'Search chats…'}
-              className="w-full rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)]/70 py-2 lg:py-1.5 pl-8 pr-7 text-base sm:text-xs text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-red-600/60 focus:outline-none"
-            />
-            {search && (
+          {showVault ? (
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setSearch('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--ux-text-muted)] hover:text-[var(--ux-text)] cursor-pointer"
+                onClick={() => {
+                  lockVault()
+                  setShowArchived(true)
+                }}
+                className="flex flex-1 min-w-0 items-center gap-2 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ux-text-secondary)] transition hover:border-red-600/40 hover:text-[var(--ux-text)] cursor-pointer"
               >
-                <X className="h-3.5 w-3.5" />
+                <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Back to archived</span>
               </button>
-            )}
-          </div>
+              {vaultUnlocked && (
+                <button
+                  type="button"
+                  onClick={lockVault}
+                  className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 bg-red-600/15 px-2.5 py-1.5 text-[11px] font-semibold text-red-400 hover:bg-red-600 hover:text-white transition cursor-pointer shrink-0"
+                  title="Lock vault"
+                >
+                  <Lock className="h-3 w-3" />
+                  Lock
+                </button>
+              )}
+            </div>
+          ) : showArchived ? (
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  lockVault()
+                  setShowArchived(false)
+                }}
+                className="flex w-full items-center gap-2 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ux-text-secondary)] transition hover:border-red-600/40 hover:text-[var(--ux-text)] cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Back to chats</span>
+                <span className="ml-auto rounded-full bg-[var(--ux-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ux-text-muted)]">
+                  Archived
+                </span>
+              </button>
+              {chatVaultEnabled && hasChatVaultPin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowVault(true)
+                    setVaultPinError('')
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg border border-red-600/35 bg-red-600/10 px-2.5 py-1.5 text-xs font-medium text-red-300 transition hover:border-red-500 hover:bg-red-600/20 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Lock className="h-3.5 w-3.5 text-red-400" />
+                    Private Vault
+                  </span>
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-red-400/90">
+                    PIN
+                  </span>
+                </button>
+              )}
+            </div>
+          ) : null}
+          {(!showVault || vaultUnlocked) && (
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ux-text-muted)]" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={
+                  showVault
+                    ? 'Search vault…'
+                    : showArchived
+                      ? 'Search archived…'
+                      : 'Search chats…'
+                }
+                className="w-full rounded-lg border border-[var(--ux-border)] bg-[var(--ux-bg)]/70 py-2 lg:py-1.5 pl-8 pr-7 text-base sm:text-xs text-[var(--ux-text)] placeholder:text-[var(--ux-text-muted)] focus:border-red-600/60 focus:outline-none"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--ux-text-muted)] hover:text-[var(--ux-text)] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* History list */}
+        {/* History list or Vault PIN gate */}
         <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-4">
-          {groups.length === 0 ? (
+          {showVault && !vaultUnlocked ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                void handleUnlockVaultSubmit()
+              }}
+              className="mx-1 mt-2 rounded-2xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] p-4 space-y-3 text-center"
+            >
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-red-600/15 text-red-400">
+                <Lock className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-[var(--ux-text)]">
+                  Enter Vault PIN
+                </div>
+                <p className="mt-0.5 text-[11px] text-[var(--ux-text-muted)]">
+                  Unlock to view hidden chats
+                </p>
+              </div>
+              <input
+                type="password"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={8}
+                autoFocus
+                autoComplete="off"
+                value={vaultPinInput}
+                onChange={(e) => {
+                  setVaultPinInput(e.target.value.replace(/\D/g, '').slice(0, 8))
+                  setVaultPinError('')
+                }}
+                placeholder="••••"
+                className="w-full rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-bg)] px-3 py-2 text-center font-mono text-base tracking-[0.4em] text-[var(--ux-text)] focus:border-red-600 focus:outline-none"
+              />
+              {vaultPinError && (
+                <p className="text-[11px] font-medium text-rose-400">{vaultPinError}</p>
+              )}
+              <button
+                type="submit"
+                disabled={vaultPinInput.length < 4}
+                className="w-full rounded-xl bg-red-600 py-2 text-xs font-semibold text-white transition hover:bg-red-700 disabled:opacity-45 cursor-pointer"
+              >
+                Unlock Vault
+              </button>
+            </form>
+          ) : groups.length === 0 ? (
             <div className="px-3 py-8 text-center text-xs text-[var(--ux-text-muted)]">
               {search
-                ? showArchived
-                  ? 'No matching archived chats.'
-                  : 'No matching conversations.'
-                : showArchived
-                  ? 'No archived chats.'
-                  : 'Your conversations will appear here.'}
+                ? showVault
+                  ? 'No matching vault chats.'
+                  : showArchived
+                    ? 'No matching archived chats.'
+                    : 'No matching conversations.'
+                : showVault
+                  ? 'Your vault is empty.'
+                  : showArchived
+                    ? 'No archived chats.'
+                    : 'Your conversations will appear here.'}
             </div>
           ) : (
             groups.map((group) => (
@@ -386,22 +538,42 @@ export function Sidebar({
                               >
                                 <Pin className={`h-3.5 w-3.5 lg:h-3 lg:w-3 ${conv.pinned ? 'fill-current' : ''}`} />
                               </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  onToggleArchive(conv.id)
-                                }}
-                                className="rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-[var(--ux-text)] cursor-pointer"
-                                title={conv.archived ? 'Unarchive chat' : 'Archive chat'}
-                                aria-label={conv.archived ? 'Unarchive chat' : 'Archive chat'}
-                              >
-                                {conv.archived ? (
-                                  <ArchiveRestore className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
-                                ) : (
-                                  <Archive className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
-                                )}
-                              </button>
+                              {!showVault && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    onToggleArchive(conv.id)
+                                  }}
+                                  className="rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-[var(--ux-text)] cursor-pointer"
+                                  title={conv.archived ? 'Unarchive chat' : 'Archive chat'}
+                                  aria-label={conv.archived ? 'Unarchive chat' : 'Archive chat'}
+                                >
+                                  {conv.archived ? (
+                                    <ArchiveRestore className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                                  ) : (
+                                    <Archive className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                                  )}
+                                </button>
+                              )}
+                              {chatVaultEnabled && hasChatVaultPin && onToggleVault && (showArchived || showVault) && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    onToggleVault(conv.id)
+                                  }}
+                                  className="rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-red-600/15 hover:text-red-400 cursor-pointer"
+                                  title={conv.vaulted ? 'Remove from Vault (move to Archived)' : 'Move to Private Vault'}
+                                  aria-label={conv.vaulted ? 'Remove from Vault' : 'Move to Private Vault'}
+                                >
+                                  {conv.vaulted ? (
+                                    <Unlock className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                                  ) : (
+                                    <Lock className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                                  )}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -450,7 +622,7 @@ export function Sidebar({
 
         {/* Footer controls */}
         <div className="border-t border-[var(--ux-border)] p-3 space-y-1.5">
-          {!showArchived && archivedCount > 0 && (
+          {!showArchived && !showVault && (archivedCount > 0 || (chatVaultEnabled && hasChatVaultPin)) && (
             <button
               type="button"
               onClick={() => setShowArchived(true)}
@@ -460,9 +632,11 @@ export function Sidebar({
                 <Archive className="h-4 w-4 shrink-0 text-[var(--ux-text-muted)]" />
                 <span className="truncate">Archived chats</span>
               </span>
-              <span className="rounded-full bg-[var(--ux-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ux-text-muted)] border border-[var(--ux-border)] shrink-0">
-                {archivedCount}
-              </span>
+              {archivedCount > 0 && (
+                <span className="rounded-full bg-[var(--ux-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ux-text-muted)] border border-[var(--ux-border)] shrink-0">
+                  {archivedCount}
+                </span>
+              )}
             </button>
           )}
           <button

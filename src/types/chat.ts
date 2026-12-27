@@ -159,6 +159,7 @@ export interface Conversation {
   systemPrompt: string
   pinned: boolean
   archived?: boolean
+  vaulted?: boolean
   uncensored?: boolean
   temporary?: boolean
   createdAt: number
