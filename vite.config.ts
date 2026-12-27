@@ -97,4 +97,38 @@ function localApiProxyPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), localApiProxyPlugin()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'react-vendor',
+              test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+            },
+            {
+              name: 'firebase',
+              test: /node_modules[\\/](firebase|@firebase)[\\/]/,
+            },
+            {
+              name: 'katex',
+              test: /node_modules[\\/]katex[\\/]/,
+            },
+            {
+              name: 'highlight',
+              test: /node_modules[\\/](highlight\.js|lowlight)[\\/]/,
+            },
+            {
+              name: 'markdown',
+              test: /node_modules[\\/](react-markdown|remark-|rehype-|unified|mdast-|hast-|micromark|unist-|vfile)/,
+            },
+            {
+              name: 'icons',
+              test: /node_modules[\\/]lucide-react[\\/]/,
+            },
+          ],
+        },
+      },
+    },
+  },
 })

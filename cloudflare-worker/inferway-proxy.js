@@ -19,6 +19,7 @@
 const ALLOWED_ORIGINS = new Set([
   'https://ultrax.web.app',
   'https://ultrax-ai-chat.web.app',
+  'https://ultrax-ai-chat.firebaseapp.com',
   'http://localhost:5173',
 ])
 
@@ -59,7 +60,7 @@ export default {
     const incomingUrl = new URL(request.url)
     const cleanPath = incomingUrl.pathname.replace(/\/+$/, '')
 
-    const isFilePath = cleanPath.startsWith('/v1/files/')
+    const isFilePath = /^\/v1\/files\/[A-Za-z0-9._-]+$/.test(cleanPath)
     if (!ALLOWED_PATHS.has(cleanPath) && !isFilePath) {
       return new Response(
         JSON.stringify({ error: `Path not allowed: ${cleanPath || '/'}` }),
@@ -107,6 +108,7 @@ export default {
         'Content-Type',
         upstream.headers.get('Content-Type') || 'application/json',
       )
+      responseHeaders.set('Cache-Control', 'no-cache')
 
       return new Response(upstream.body, {
         status: upstream.status,

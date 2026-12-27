@@ -1,5 +1,5 @@
 import { ArrowLeftRight, ShieldOff, Sparkles, X } from 'lucide-react'
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { buildLocalDigest, prepareContextPayload } from '../lib/contextHandoff'
 import { formatTokenCount } from '../lib/id'
 import type { ApiKeyProfile, AppSettings, Conversation, HandoffMode } from '../types/chat'
@@ -56,6 +56,15 @@ export function ContextInspectorDrawer({
       settings,
     )
   }, [conversation, activeKey, activeModel, settings])
+
+  useEffect(() => {
+    if (!isOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isOpen, onClose])
 
   if (!isOpen) return null
 

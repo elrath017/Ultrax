@@ -117,6 +117,15 @@ export function KeyVaultModal({
     }
   }, [isOpen, initialProviderId, keyProfiles.length])
 
+  useEffect(() => {
+    if (!isOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isOpen, onClose])
+
   if (!isOpen) return null
 
   const activePreset = getProviderPreset(form.providerId)

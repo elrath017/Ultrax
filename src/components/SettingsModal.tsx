@@ -14,7 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import { useRef, useState, type ChangeEvent } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { getThemePreset, THEME_PRESETS } from '../config/themes'
 import { testDecision2Api } from '../lib/decisionClient'
 import { performExaSearch, performTavilySearch } from '../lib/webSearch'
@@ -77,6 +77,15 @@ export function SettingsModal({
     ok: boolean
     text: string
   } | null>(null)
+
+  useEffect(() => {
+    if (!isOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isOpen, onClose])
 
   if (!isOpen) return null
 
@@ -495,9 +504,13 @@ export function SettingsModal({
                       setTestingHelperKey(true)
                       setHelperKeyTestMsg(null)
                       try {
-                        const res = await fetch(
-                          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(helperGeminiKey.trim())}`,
-                        )
+                        const targetUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(helperGeminiKey.trim())}`
+                        const res = settings.preferLocalProxy
+                          ? await fetch('/api/proxy', {
+                              method: 'GET',
+                              headers: { 'x-ultrax-target': targetUrl },
+                            })
+                          : await fetch(targetUrl)
                         if (res.ok) {
                           setHelperKeyTestMsg({
                             ok: true,

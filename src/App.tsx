@@ -16,17 +16,29 @@ import {
   PanelLeftOpen,
   ShieldOff,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChatMessageItem } from './components/ChatMessageItem'
-import { CloudSyncModal, type CloudSyncStatus } from './components/CloudSyncModal'
+import type { CloudSyncStatus } from './components/CloudSyncModal'
 import { Composer } from './components/Composer'
-import { ContextInspectorDrawer } from './components/ContextInspectorDrawer'
 import { CursorGlow } from './components/CursorGlow'
-import { KeyVaultModal } from './components/KeyVaultModal'
 import { ModelSwitcher } from './components/ModelSwitcher'
-import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
 import { WelcomeScreen } from './components/WelcomeScreen'
+
+const CloudSyncModal = lazy(() =>
+  import('./components/CloudSyncModal').then((m) => ({ default: m.CloudSyncModal })),
+)
+const ContextInspectorDrawer = lazy(() =>
+  import('./components/ContextInspectorDrawer').then((m) => ({
+    default: m.ContextInspectorDrawer,
+  })),
+)
+const KeyVaultModal = lazy(() =>
+  import('./components/KeyVaultModal').then((m) => ({ default: m.KeyVaultModal })),
+)
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+)
 import {
   detectGradioSpaceCategory,
   getGradioFallbackPresets,
@@ -2416,120 +2428,130 @@ export function App() {
         )}
       </main>
 
-      {/* Modals & Drawers */}
-      <KeyVaultModal
-        isOpen={keyVaultOpen}
-        initialProviderId={keyVaultPreselect}
-        keyProfiles={keyProfiles}
-        activeKeyId={activeKey?.id ?? null}
-        preferLocalProxy={settings.preferLocalProxy}
-        vaultAutoSyncState={
-          !cloudUser
-            ? 'local_only'
-            : vaultSyncing
-              ? 'syncing'
-              : vaultHandle
-                ? 'auto_sync'
-                : 'locked'
-        }
-        onOpenCloudSync={() => {
-          setKeyVaultOpen(false)
-          setCloudModalOpen(true)
-        }}
-        onClose={() => {
-          setKeyVaultOpen(false)
-          setKeyVaultPreselect(undefined)
-        }}
-        onSaveKey={handleSaveKey}
-        onDeleteKey={handleDeleteKey}
-        onToggleKey={handleToggleKey}
-        onTogglePinKey={handleTogglePinKey}
-        onMoveKey={handleMoveKey}
-        onSetActiveKey={(id) => {
-          const target = keyProfiles.find((k) => k.id === id)
-          if (target) {
-            handleSelectKeyAndModel(id, target.defaultModel)
-          }
-          setKeyVaultOpen(false)
-        }}
-      />
+      {/* Modals & Drawers (lazy-loaded on first open) */}
+      <Suspense fallback={null}>
+        {keyVaultOpen && (
+          <KeyVaultModal
+            isOpen={keyVaultOpen}
+            initialProviderId={keyVaultPreselect}
+            keyProfiles={keyProfiles}
+            activeKeyId={activeKey?.id ?? null}
+            preferLocalProxy={settings.preferLocalProxy}
+            vaultAutoSyncState={
+              !cloudUser
+                ? 'local_only'
+                : vaultSyncing
+                  ? 'syncing'
+                  : vaultHandle
+                    ? 'auto_sync'
+                    : 'locked'
+            }
+            onOpenCloudSync={() => {
+              setKeyVaultOpen(false)
+              setCloudModalOpen(true)
+            }}
+            onClose={() => {
+              setKeyVaultOpen(false)
+              setKeyVaultPreselect(undefined)
+            }}
+            onSaveKey={handleSaveKey}
+            onDeleteKey={handleDeleteKey}
+            onToggleKey={handleToggleKey}
+            onTogglePinKey={handleTogglePinKey}
+            onMoveKey={handleMoveKey}
+            onSetActiveKey={(id) => {
+              const target = keyProfiles.find((k) => k.id === id)
+              if (target) {
+                handleSelectKeyAndModel(id, target.defaultModel)
+              }
+              setKeyVaultOpen(false)
+            }}
+          />
+        )}
 
-      <ContextInspectorDrawer
-        isOpen={inspectorOpen}
-        conversation={activeConversation}
-        activeKey={activeKey}
-        activeModel={resolvedModel}
-        settings={settings}
-        onClose={() => setInspectorOpen(false)}
-        onUpdateHandoffMode={(mode: HandoffMode) =>
-          setSettings((s) => ({ ...s, handoffMode: mode }))
-        }
-        onUpdateChatSystemPrompt={(prompt) => {
-          if (!activeConversation) return
-          updateConversation(activeConversation.id, (c) => ({ ...c, systemPrompt: prompt }))
-        }}
-        onUpdateRollingSummary={(summary) => {
-          if (!activeConversation) return
-          updateConversation(activeConversation.id, (c) => ({ ...c, rollingSummary: summary }))
-        }}
-        onToggleChatUncensored={(uncensored) => {
-          if (!activeConversation) return
-          updateConversation(activeConversation.id, (c) => ({
-            ...c,
-            uncensored,
-            updatedAt: Date.now(),
-          }))
-          showToast(
-            uncensored
-              ? 'Chat marked Uncensored — Decision 2 disabled for this chat'
-              : 'Chat set to standard — Decision 2 allowed (if enabled)',
-          )
-        }}
-      />
+        {inspectorOpen && (
+          <ContextInspectorDrawer
+            isOpen={inspectorOpen}
+            conversation={activeConversation}
+            activeKey={activeKey}
+            activeModel={resolvedModel}
+            settings={settings}
+            onClose={() => setInspectorOpen(false)}
+            onUpdateHandoffMode={(mode: HandoffMode) =>
+              setSettings((s) => ({ ...s, handoffMode: mode }))
+            }
+            onUpdateChatSystemPrompt={(prompt) => {
+              if (!activeConversation) return
+              updateConversation(activeConversation.id, (c) => ({ ...c, systemPrompt: prompt }))
+            }}
+            onUpdateRollingSummary={(summary) => {
+              if (!activeConversation) return
+              updateConversation(activeConversation.id, (c) => ({ ...c, rollingSummary: summary }))
+            }}
+            onToggleChatUncensored={(uncensored) => {
+              if (!activeConversation) return
+              updateConversation(activeConversation.id, (c) => ({
+                ...c,
+                uncensored,
+                updatedAt: Date.now(),
+              }))
+              showToast(
+                uncensored
+                  ? 'Chat marked Uncensored — Decision 2 disabled for this chat'
+                  : 'Chat set to standard — Decision 2 allowed (if enabled)',
+              )
+            }}
+          />
+        )}
 
-      <SettingsModal
-        isOpen={settingsOpen}
-        settings={settings}
-        searchConfig={searchConfig}
-        helperGeminiKey={helperGeminiKey}
-        fallbackGeminiKey={
-          keyProfiles.find((k) => k.enabled && k.providerId === 'gemini' && k.apiKey.trim())?.apiKey ?? ''
-        }
-        cursorGlowEnabled={cursorGlowEnabled}
-        onClose={() => setSettingsOpen(false)}
-        onChange={setSettings}
-        onChangeSearchConfig={setSearchConfig}
-        onChangeHelperGeminiKey={setHelperGeminiKey}
-        onToggleCursorGlow={setCursorGlowEnabled}
-        onExportAll={handleExportAll}
-        onImportAll={handleImportAll}
-        onClearAllData={handleClearAllData}
-      />
+        {settingsOpen && (
+          <SettingsModal
+            isOpen={settingsOpen}
+            settings={settings}
+            searchConfig={searchConfig}
+            helperGeminiKey={helperGeminiKey}
+            fallbackGeminiKey={
+              keyProfiles.find((k) => k.enabled && k.providerId === 'gemini' && k.apiKey.trim())?.apiKey ?? ''
+            }
+            cursorGlowEnabled={cursorGlowEnabled}
+            onClose={() => setSettingsOpen(false)}
+            onChange={setSettings}
+            onChangeSearchConfig={setSearchConfig}
+            onChangeHelperGeminiKey={setHelperGeminiKey}
+            onToggleCursorGlow={setCursorGlowEnabled}
+            onExportAll={handleExportAll}
+            onImportAll={handleImportAll}
+            onClearAllData={handleClearAllData}
+          />
+        )}
 
-      <CloudSyncModal
-        isOpen={cloudModalOpen}
-        isConfigured={isFirebaseConfigured}
-        user={cloudUser}
-        syncStatus={syncStatus}
-        syncError={syncError}
-        remoteVaultMeta={remoteVaultMeta}
-        vaultUnlocked={Boolean(vaultHandle)}
-        vaultSyncing={vaultSyncing}
-        localKeyCount={keyProfiles.length}
-        localChatCount={conversations.length}
-        onClose={() => setCloudModalOpen(false)}
-        onSignInGoogle={handleSignInGoogle}
-        awaitingMagicLinkEmail={Boolean(pendingMagicLinkUrl)}
-        onSendMagicLink={handleSendMagicLink}
-        onCompleteMagicLink={handleCompleteMagicLink}
-        onSignOut={handleSignOutCloud}
-        onPushAllChats={handlePushAllChats}
-        onReplaceLocalWithCloud={handleReplaceLocalWithCloud}
-        onEncryptAndUploadVault={handleEncryptAndUploadVault}
-        onDecryptAndLoadVault={handleDecryptAndLoadVault}
-        onLockVault={handleLockVault}
-        onRefreshVaultMeta={handleRefreshVaultMeta}
-      />
+        {cloudModalOpen && (
+          <CloudSyncModal
+            isOpen={cloudModalOpen}
+            isConfigured={isFirebaseConfigured}
+            user={cloudUser}
+            syncStatus={syncStatus}
+            syncError={syncError}
+            remoteVaultMeta={remoteVaultMeta}
+            vaultUnlocked={Boolean(vaultHandle)}
+            vaultSyncing={vaultSyncing}
+            localKeyCount={keyProfiles.length}
+            localChatCount={conversations.length}
+            onClose={() => setCloudModalOpen(false)}
+            onSignInGoogle={handleSignInGoogle}
+            awaitingMagicLinkEmail={Boolean(pendingMagicLinkUrl)}
+            onSendMagicLink={handleSendMagicLink}
+            onCompleteMagicLink={handleCompleteMagicLink}
+            onSignOut={handleSignOutCloud}
+            onPushAllChats={handlePushAllChats}
+            onReplaceLocalWithCloud={handleReplaceLocalWithCloud}
+            onEncryptAndUploadVault={handleEncryptAndUploadVault}
+            onDecryptAndLoadVault={handleDecryptAndLoadVault}
+            onLockVault={handleLockVault}
+            onRefreshVaultMeta={handleRefreshVaultMeta}
+          />
+        )}
+      </Suspense>
     </div>
   )
 }

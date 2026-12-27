@@ -10,8 +10,11 @@
 const ALLOWED_ORIGINS = new Set([
   'https://ultrax.web.app',
   'https://ultrax-ai-chat.web.app',
+  'https://ultrax-ai-chat.firebaseapp.com',
   'http://localhost:5173',
 ])
+
+const MAX_BODY_BYTES = 64 * 1024
 
 function getCorsHeaders(request) {
   const origin = request.headers.get('Origin') || ''
@@ -57,7 +60,20 @@ export default {
     }
 
     try {
+      const contentLength = Number(request.headers.get('Content-Length') || 0)
+      if (contentLength > MAX_BODY_BYTES) {
+        return new Response(JSON.stringify({ error: 'Request body too large.' }), {
+          status: 413,
+          headers: { ...cors, 'Content-Type': 'application/json' },
+        })
+      }
       const body = await request.text()
+      if (body.length > MAX_BODY_BYTES) {
+        return new Response(JSON.stringify({ error: 'Request body too large.' }), {
+          status: 413,
+          headers: { ...cors, 'Content-Type': 'application/json' },
+        })
+      }
       const upstream = await fetch('https://api.exa.ai/search', {
         method: 'POST',
         headers: {
