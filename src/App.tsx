@@ -204,7 +204,14 @@ export function App() {
   const [searchConfig, setSearchConfig] = useState<WebSearchConfig>(() => loadSearchConfig())
   const [helperGeminiKey, setHelperGeminiKey] = useState<string>(() => loadHelperGeminiKey())
   const [chatVaultConfig, setChatVaultConfig] = useState<ChatVaultConfig>(() => loadChatVaultConfig())
-  const [activeChatId, setActiveChatId] = useState<string | null>(() => loadActiveChatId())
+  const [activeChatId, setActiveChatId] = useState<string | null>(() => {
+    const savedId = loadActiveChatId()
+    if (!savedId) return null
+    // Never leave a vaulted chat visible after a page refresh (Vault always starts locked)
+    const savedChats = loadConversations()
+    const match = savedChats.find((c) => c.id === savedId)
+    return match?.vaulted ? null : savedId
+  })
   const [isTemporaryMode, setIsTemporaryMode] = useState(false)
   const [temporaryChat, setTemporaryChat] = useState<Conversation | null>(null)
   const [activeKeyId, setActiveKeyId] = useState<string | null>(() => loadActiveKeyId())
@@ -2243,6 +2250,12 @@ export function App() {
         chatVaultEnabled={chatVaultConfig.enabled}
         hasChatVaultPin={Boolean(chatVaultConfig.pinHash && chatVaultConfig.pinSalt)}
         onVerifyVaultPin={handleVerifyVaultPin}
+        onExitVault={() => {
+          const current = conversationsRef.current.find((c) => c.id === activeChatId)
+          if (current?.vaulted) {
+            setActiveChatId(null)
+          }
+        }}
         onCloseMobile={() => setSidebarOpen(false)}
         onNewChat={handleNewChat}
         onToggleTemporaryChat={handleToggleTemporaryChat}
