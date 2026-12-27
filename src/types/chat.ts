@@ -204,6 +204,8 @@ export interface AppSettings {
   decisionAutoSearch: boolean
   /** Rerank/filter web search results via Decision 2 before sending to the LLM */
   decisionRerankSearch: boolean
+  /** Auto-route each prompt to a fast/balanced/complex free model on the active non-uncensored key */
+  decisionAutoRouteModel?: boolean
 }
 
 export interface PreparedContextPayload {

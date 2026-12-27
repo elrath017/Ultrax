@@ -19,7 +19,11 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { GRADIO_SPACES, type GradioSpaceCategory } from '../config/gradioSpaces'
+import {
+  detectGradioSpaceCategory,
+  GRADIO_SPACES,
+  type GradioSpaceCategory,
+} from '../config/gradioSpaces'
 import { getProviderPreset, PROVIDER_ORDER } from '../config/providers'
 import { fetchProviderModels, testApiKeyConnection } from '../lib/aiClient'
 import { generateId, maskApiKey } from '../lib/id'
@@ -354,6 +358,23 @@ export function KeyVaultModal({
                     return ordered.map((profile, idx) => {
                     const preset = getProviderPreset(profile.providerId)
                     const isActive = profile.id === activeKeyId
+                    const isGradio = profile.providerId === 'gradio'
+                    const hasHfToken = isGradio && profile.apiKey.trim().length > 0
+                    const gradioCategory = isGradio
+                      ? detectGradioSpaceCategory(profile.baseUrl, profile.defaultModel)
+                      : 'chat'
+                    const gradioCatClass: Record<GradioSpaceCategory, string> = {
+                      chat: 'bg-sky-500/15 text-sky-400',
+                      image: 'bg-fuchsia-500/15 text-fuchsia-400',
+                      video: 'bg-amber-500/15 text-amber-400',
+                      tts: 'bg-emerald-500/15 text-emerald-400',
+                    }
+                    const gradioCatLabel: Record<GradioSpaceCategory, string> = {
+                      chat: 'Chat',
+                      image: 'Image',
+                      video: 'Video',
+                      tts: 'TTS',
+                    }
                     const testResult = testMessages[profile.id]
                     const canMoveUp =
                       idx > 0 && Boolean(ordered[idx - 1].pinned) === Boolean(profile.pinned)
@@ -386,6 +407,29 @@ export function KeyVaultModal({
                                 <span className="rounded-md bg-[var(--ux-surface-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ux-text-secondary)]">
                                   {preset.shortName}
                                 </span>
+                                {isGradio && (
+                                  <>
+                                    <span
+                                      className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold uppercase ${gradioCatClass[gradioCategory]}`}
+                                    >
+                                      {gradioCatLabel[gradioCategory]}
+                                    </span>
+                                    <span
+                                      className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                                        hasHfToken
+                                          ? 'bg-emerald-500/15 text-emerald-400'
+                                          : 'bg-slate-500/15 text-[var(--ux-text-muted)]'
+                                      }`}
+                                      title={
+                                        hasHfToken
+                                          ? 'Tries anonymous first, falls back to your HF token if quota is full'
+                                          : 'Anonymous mode (no HF token)'
+                                      }
+                                    >
+                                      {hasHfToken ? 'HF Token' : 'Anon'}
+                                    </span>
+                                  </>
+                                )}
                                 {(profile.uncensored ||
                                   profile.providerId === 'gradio' ||
                                   profile.providerId === 'inferway') && (
@@ -410,9 +454,21 @@ export function KeyVaultModal({
                                 )}
                               </div>
                               <div className="mt-1 flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-0.5 text-[11px] font-mono text-[var(--ux-text-muted)]">
-                                <span>{maskApiKey(profile.apiKey)}</span>
-                                <span className="hidden sm:inline">·</span>
-                                <span className="truncate max-w-full">{profile.defaultModel}</span>
+                                {isGradio ? (
+                                  <>
+                                    <span className="truncate max-w-full text-[var(--ux-text-secondary)]">
+                                      {profile.baseUrl || '(No Space set)'}
+                                    </span>
+                                    <span className="hidden sm:inline">·</span>
+                                    <span>{profile.defaultModel}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span>{maskApiKey(profile.apiKey)}</span>
+                                    <span className="hidden sm:inline">·</span>
+                                    <span className="truncate max-w-full">{profile.defaultModel}</span>
+                                  </>
+                                )}
                               </div>
                             </div>
                           </div>

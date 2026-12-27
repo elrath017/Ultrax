@@ -33,6 +33,7 @@ interface SidebarProps {
   enabledKeyCount: number
   cloudUserEmail?: string | null
   isTemporaryMode?: boolean
+  generatingChatIds?: Set<string>
   onCloseMobile: () => void
   onNewChat: () => void
   onToggleTemporaryChat?: () => void
@@ -98,6 +99,7 @@ export function Sidebar({
   enabledKeyCount,
   cloudUserEmail,
   isTemporaryMode = false,
+  generatingChatIds,
   onCloseMobile,
   onNewChat,
   onToggleTemporaryChat,
@@ -343,6 +345,12 @@ export function Sidebar({
                               }}
                               className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left text-[13px] cursor-pointer"
                             >
+                              {generatingChatIds?.has(conv.id) && (
+                                <span
+                                  className="h-2 w-2 shrink-0 rounded-full bg-red-400 animate-pulse"
+                                  title="Generating response…"
+                                />
+                              )}
                               {conv.pinned && (
                                 <Pin className="h-3 w-3 shrink-0 text-red-400" />
                               )}

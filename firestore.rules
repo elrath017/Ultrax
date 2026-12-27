@@ -27,6 +27,7 @@ rules_version = '2';
 //       - decisionModelEnabled: bool (optional)
 //       - decisionAutoSearch: bool (optional)
 //       - decisionRerankSearch: bool (optional)
+//       - decisionAutoRouteModel: bool (optional)
 //   - updatedAt: number (required, JS epoch ms, > 0 && <= 4102444800000)
 //   - email: string (optional, valid email format, <= 254 chars)
 //   - displayName: string (optional, <= 200 chars)
@@ -164,7 +165,8 @@ service cloud.firestore {
           'showContextDividers',
           'decisionModelEnabled',
           'decisionAutoSearch',
-          'decisionRerankSearch'
+          'decisionRerankSearch',
+          'decisionAutoRouteModel'
         ]) &&
         (!('theme' in s) || (s.theme is string && s.theme in ['dark', 'light'])) &&
         (!('themeId' in s) || (s.themeId is string && s.themeId in ['crimson', 'midnight', 'emerald', 'ocean', 'amber', 'amethyst', 'obsidian', 'cyberpunk', 'teal', 'sunset', 'sakura', 'norddark', 'light', 'nord'])) &&
@@ -180,7 +182,8 @@ service cloud.firestore {
         (!('showContextDividers' in s) || s.showContextDividers is bool) &&
         (!('decisionModelEnabled' in s) || s.decisionModelEnabled is bool) &&
         (!('decisionAutoSearch' in s) || s.decisionAutoSearch is bool) &&
-        (!('decisionRerankSearch' in s) || s.decisionRerankSearch is bool);
+        (!('decisionRerankSearch' in s) || s.decisionRerankSearch is bool) &&
+        (!('decisionAutoRouteModel' in s) || s.decisionAutoRouteModel is bool);
     }
 
     // Validate users/{userId} metadata/settings document

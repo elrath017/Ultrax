@@ -33,10 +33,12 @@ interface SettingsModalProps {
   searchConfig: WebSearchConfig
   helperGeminiKey: string
   fallbackGeminiKey?: string
+  cursorGlowEnabled: boolean
   onClose: () => void
   onChange: (next: AppSettings) => void
   onChangeSearchConfig: (next: WebSearchConfig) => void
   onChangeHelperGeminiKey: (next: string) => void
+  onToggleCursorGlow: (enabled: boolean) => void
   onExportAll: (includeKeys: boolean) => void
   onImportAll: (bundle: ExportBundle) => void
   onClearAllData: () => void
@@ -48,10 +50,12 @@ export function SettingsModal({
   searchConfig,
   helperGeminiKey,
   fallbackGeminiKey,
+  cursorGlowEnabled,
   onClose,
   onChange,
   onChangeSearchConfig,
   onChangeHelperGeminiKey,
+  onToggleCursorGlow,
   onExportAll,
   onImportAll,
   onClearAllData,
@@ -190,6 +194,24 @@ export function SettingsModal({
                 )
               })}
             </div>
+
+            <label className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--ux-border)] bg-[var(--ux-bg)]/45 px-4 py-3 text-xs cursor-pointer">
+              <div>
+                <div className="font-medium text-[var(--ux-text)]">
+                  Cursor glow effect{' '}
+                  <span className="font-normal text-[var(--ux-text-muted)]">(desktop)</span>
+                </div>
+                <div className="text-[11px] text-[var(--ux-text-muted)]">
+                  Soft theme-colored spotlight that smoothly follows your pointer
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={cursorGlowEnabled}
+                onChange={(e) => onToggleCursorGlow(e.target.checked)}
+                className="h-4 w-4 accent-red-600 shrink-0"
+              />
+            </label>
           </div>
 
           {/* Generation */}
@@ -397,6 +419,26 @@ export function SettingsModal({
                     checked={settings.decisionRerankSearch}
                     onChange={(e) =>
                       onChange({ ...settings, decisionRerankSearch: e.target.checked })
+                    }
+                    className="h-4 w-4 accent-red-600 shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 text-xs cursor-pointer">
+                  <div>
+                    <div className="font-medium text-[var(--ux-text)]">
+                      Smart model routing (per question)
+                    </div>
+                    <div className="text-[11px] text-[var(--ux-text-muted)]">
+                      Picks a fast/balanced/complex free model on your active key — never touches
+                      HF Spaces, Inferway, or uncensored chats/keys
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.decisionAutoRouteModel ?? true}
+                    onChange={(e) =>
+                      onChange({ ...settings, decisionAutoRouteModel: e.target.checked })
                     }
                     className="h-4 w-4 accent-red-600 shrink-0"
                   />

@@ -633,6 +633,27 @@ body,
     radial-gradient(ellipse 46% 36% at 50% 88%, var(--ux-glow-3) 0%, transparent 70%);
 }
 
+/* Theme-adaptive ambient cursor glow (desktop pointer only) */
+.ultrax-cursor-glow {
+  background: radial-gradient(
+    circle closest-side,
+    rgba(var(--ux-accent-rgb), 0.16) 0%,
+    rgba(var(--ux-accent-rgb), 0.06) 45%,
+    transparent 74%
+  );
+  mix-blend-mode: screen;
+}
+
+:root:not(.dark) .ultrax-cursor-glow {
+  background: radial-gradient(
+    circle closest-side,
+    rgba(var(--ux-accent-rgb), 0.1) 0%,
+    rgba(var(--ux-accent-rgb), 0.03) 48%,
+    transparent 74%
+  );
+  mix-blend-mode: multiply;
+}
+
 /* Brand gradient utilities */
 .ultrax-gradient-text {
   background: linear-gradient(135deg, var(--ux-accent-from) 0%, var(--ux-accent-via) 50%, var(--ux-accent-to) 100%);

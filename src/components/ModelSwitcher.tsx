@@ -113,8 +113,21 @@ export function ModelSwitcher({
                 </span>
                 <span className="hidden sm:inline text-[var(--ux-text-muted)]">·</span>
                 <span className="hidden sm:inline truncate text-[12px] text-[var(--ux-text-muted)] font-mono">
-                  {displayModel}
+                  {activeKey.providerId === 'gradio'
+                    ? activeKey.baseUrl.replace(/^https?:\/\/|\.hf\.space\/?$/g, '') || displayModel
+                    : displayModel}
                 </span>
+                {activeKey.providerId === 'gradio' && (
+                  <span
+                    className={`hidden md:inline rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase shrink-0 ${
+                      activeKey.apiKey.trim()
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : 'bg-slate-500/15 text-[var(--ux-text-muted)]'
+                    }`}
+                  >
+                    {activeKey.apiKey.trim() ? 'Token' : 'Anon'}
+                  </span>
+                )}
               </div>
             </div>
           </>
@@ -229,9 +242,37 @@ export function ModelSwitcher({
                             <span className="truncate text-xs font-semibold text-[var(--ux-text)]">
                               {keyProfile.label}
                             </span>
+                            {isGradio && enabledKeys.filter((k) => k.providerId === 'gradio').length > 1 && (
+                              <span className="rounded bg-[var(--ux-surface-hover)] px-1 py-0.2 text-[9px] font-mono font-semibold text-[var(--ux-text-muted)] shrink-0">
+                                #{enabledKeys.filter((k) => k.providerId === 'gradio').findIndex((k) => k.id === keyProfile.id) + 1}
+                              </span>
+                            )}
                           </div>
                           <div className="flex flex-wrap items-center gap-1 text-[10px] text-[var(--ux-text-muted)] mt-0.5">
                             <span className="truncate">{preset.shortName}</span>
+                            {isGradio && (
+                              <>
+                                <span
+                                  className={`rounded-full px-1.5 py-0.5 text-[8.5px] font-semibold uppercase shrink-0 ${gradioModeBadgeClass[keyGradioCat]}`}
+                                >
+                                  {gradioModeLabels[keyGradioCat]}
+                                </span>
+                                <span
+                                  className={`rounded-full px-1.5 py-0.5 text-[8.5px] font-semibold shrink-0 ${
+                                    keyProfile.apiKey.trim()
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-slate-500/15 text-[var(--ux-text-muted)]'
+                                  }`}
+                                  title={
+                                    keyProfile.apiKey.trim()
+                                      ? 'Tries anonymous first, falls back to your HF token if quota is full'
+                                      : 'Anonymous mode (no HF token)'
+                                  }
+                                >
+                                  {keyProfile.apiKey.trim() ? 'HF Token' : 'Anon'}
+                                </span>
+                              </>
+                            )}
                             {keyProfile.providerId === 'gradio' && (
                               <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[8.5px] font-semibold uppercase text-amber-400 shrink-0">
                                 3rd-party
@@ -349,14 +390,38 @@ export function ModelSwitcher({
                             prev === keyProfile.id ? null : keyProfile.id,
                           )
                         }}
+                        title={isGradio ? keyProfile.baseUrl : undefined}
                         className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--ux-border)] bg-[var(--ux-surface)] px-2.5 py-1.5 text-left text-xs transition hover:border-red-600/40 cursor-pointer"
                       >
-                        <div className="min-w-0 flex-1 flex items-center gap-2">
-                          <span className="truncate font-mono text-[11px] text-[var(--ux-text)]">
-                            {isGradio
-                              ? keyProfile.baseUrl.split('/').pop() || currentKeyModel
-                              : currentModelMeta?.label || currentKeyModel}
-                          </span>
+                        <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                          {isGradio ? (() => {
+                            const cleaned = keyProfile.baseUrl
+                              .trim()
+                              .replace(/^https?:\/\/(huggingface\.co\/spaces\/)?/i, '')
+                              .replace(/\.hf\.space\/?$/i, '')
+                              .replace(/\/+$/, '')
+                            const slashIdx = cleaned.indexOf('/')
+                            if (slashIdx > 0) {
+                              const owner = cleaned.slice(0, slashIdx)
+                              const slug = cleaned.slice(slashIdx + 1)
+                              return (
+                                <span className="truncate font-mono text-[11px] text-[var(--ux-text)]">
+                                  <span className="font-semibold text-red-400">{owner}</span>
+                                  <span className="text-[var(--ux-text-muted)]">/</span>
+                                  <span>{slug}</span>
+                                </span>
+                              )
+                            }
+                            return (
+                              <span className="truncate font-mono text-[11px] text-[var(--ux-text)]">
+                                {cleaned || currentKeyModel}
+                              </span>
+                            )
+                          })() : (
+                            <span className="truncate font-mono text-[11px] text-[var(--ux-text)]">
+                              {currentModelMeta?.label || currentKeyModel}
+                            </span>
+                          )}
                           <span className="text-[10px] text-[var(--ux-text-muted)] shrink-0">
                             ({isGradio ? GRADIO_SPACES.length : modelIds.length})
                           </span>

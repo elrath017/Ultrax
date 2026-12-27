@@ -5,6 +5,7 @@ import type {
   WebSearchMode,
   WebSearchTimeRange,
 } from '../types/chat'
+import { getProviderPreset, getSortedProviderModelIds, isModelFree } from '../config/providers'
 import { isOpenAIImageModel } from './aiClient'
 import type { WebSearchResult } from './webSearch'
 
@@ -355,4 +356,144 @@ export async function rerankSearchResultsWithDecision(
       publishedDate: r.publishedDate,
     })),
   }
+}
+
+export type PromptComplexityTier = 'simple' | 'balanced' | 'complex'
+
+export interface ModelRoutingDecision {
+  tier: PromptComplexityTier
+  model: string
+  reason: string
+}
+
+const SIMPLE_MODEL_PREFERENCES: Partial<Record<ApiKeyProfile['providerId'], string[]>> = {
+  gemini: ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-26b-a4b-it', 'gemini-2.5-flash-lite'],
+}
+
+const BALANCED_MODEL_PREFERENCES: Partial<Record<ApiKeyProfile['providerId'], string[]>> = {
+  gemini: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3-flash', 'gemini-3.5-flash-lite'],
+}
+
+const COMPLEX_MODEL_PREFERENCES: Partial<Record<ApiKeyProfile['providerId'], string[]>> = {
+  gemini: ['gemini-4-hydrogen', 'gemini-helium', 'gemini-3.8-flash', 'gemma-4-31b-it'],
+}
+
+function pickBestModelForTier(
+  profile: ApiKeyProfile,
+  currentModel: string,
+  tier: PromptComplexityTier,
+): string | null {
+  // Hard safety guard: never route HF Gradio Spaces, Inferway, or uncensored profiles
+  if (isUncensoredProfileOrModel(profile, currentModel)) return null
+  if (isOpenAIImageModel(profile.providerId, currentModel)) return null
+
+  const preset = getProviderPreset(profile.providerId)
+  const candidates = getSortedProviderModelIds(profile).filter((id) => {
+    if (UNCENSORED_PATTERN.test(id)) return false
+    if (isOpenAIImageModel(profile.providerId, id)) return false
+    // Prefer known free models whenever the provider has any free models configured
+    return true
+  })
+
+  const freeCandidates = candidates.filter((id) => isModelFree(profile.providerId, id))
+  const pool = freeCandidates.length > 0 ? freeCandidates : candidates
+  if (pool.length <= 1) return null
+
+  // 1. Check curated per-provider tier preference list (e.g. Gemini exact free-quota hierarchy)
+  const prefs =
+    tier === 'simple'
+      ? SIMPLE_MODEL_PREFERENCES[profile.providerId]
+      : tier === 'complex'
+        ? COMPLEX_MODEL_PREFERENCES[profile.providerId]
+        : BALANCED_MODEL_PREFERENCES[profile.providerId]
+
+  if (prefs) {
+    for (const preferred of prefs) {
+      if (pool.includes(preferred)) {
+        return preferred
+      }
+    }
+  }
+
+  // 2. Generic heuristic for Groq / OpenRouter / Cerebras / Mistral / etc.
+  if (tier === 'complex') {
+    const reasoning = pool.find((id) => preset.models.find((m) => m.id === id)?.reasoning)
+    if (reasoning) return reasoning
+    return pool.find((id) => /70b|120b|pro|large|r1|reasoning|think|opus|sonnet/i.test(id)) ?? null
+  }
+
+  if (tier === 'simple') {
+    const fast = pool.find((id) => {
+      const meta = preset.models.find((m) => m.id === id)
+      return !meta?.reasoning && /lite|mini|8b|7b|9b|instant|small|flash|gemma/i.test(id)
+    })
+    return fast ?? null
+  }
+
+  return currentModel
+}
+
+/**
+ * Classifies a prompt's complexity with Gemini Decision 2 and picks the best matching
+ * free text-out model on the ACTIVE non-uncensored key (never switches provider keys,
+ * never touches HF Gradio Spaces, Inferway, image models, or uncensored keys/chats).
+ * Always fails open (returns null on error or timeout).
+ */
+export async function evaluateModelRoutingDecision(
+  geminiProfile: ApiKeyProfile,
+  activeKey: ApiKeyProfile,
+  currentModel: string,
+  userPrompt: string,
+  hasAttachments: boolean,
+  preferLocalProxy = false,
+  signal?: AbortSignal,
+): Promise<ModelRoutingDecision | null> {
+  if (isUncensoredProfileOrModel(activeKey, currentModel)) return null
+  if (isOpenAIImageModel(activeKey.providerId, currentModel)) return null
+  if (!userPrompt.trim()) return null
+
+  const candidateIds = getSortedProviderModelIds(activeKey).filter(
+    (id) => !UNCENSORED_PATTERN.test(id) && !isOpenAIImageModel(activeKey.providerId, id),
+  )
+  if (candidateIds.length <= 1) return null
+
+  const response = await callDecisionsApi(
+    geminiProfile,
+    `User prompt${hasAttachments ? ' (includes attached file/image)' : ''}:\n${userPrompt.trim()}`,
+    {
+      tier: {
+        type: 'choice',
+        instructions:
+          'Classify the difficulty/reasoning required to answer this prompt well so we can pick the right model tier and conserve flagship quota.',
+        criteria: {
+          simple:
+            'Greetings, quick factual lookups, short translations, simple formatting, brief summaries, or casual one-line chat.',
+          balanced:
+            'Everyday explanations, drafts, emails, brainstorming, general how-to questions, or straightforward short code.',
+          complex:
+            'Hard debugging, system architecture, multi-file or algorithmic coding, math/proofs, deep analytical reasoning, or nuanced multi-constraint tasks.',
+        },
+      },
+    },
+    preferLocalProxy,
+    signal,
+  )
+
+  const rawTier = getTopChoice(response?.answers?.tier)
+  const tier: PromptComplexityTier =
+    rawTier === 'simple' || rawTier === 'balanced' || rawTier === 'complex'
+      ? rawTier
+      : 'balanced'
+
+  const chosenModel = pickBestModelForTier(activeKey, currentModel, tier)
+  if (!chosenModel || chosenModel === currentModel) return null
+
+  const reason =
+    tier === 'simple'
+      ? 'simple prompt (conserving quota)'
+      : tier === 'complex'
+        ? 'complex reasoning'
+        : 'balanced'
+
+  return { tier, model: chosenModel, reason }
 }

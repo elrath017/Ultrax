@@ -44,6 +44,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   decisionModelEnabled: true,
   decisionAutoSearch: true,
   decisionRerankSearch: true,
+  decisionAutoRouteModel: true,
 }
 
 function safeRead<T>(key: string, fallback: T): T {

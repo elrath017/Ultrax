@@ -402,11 +402,26 @@ export function Composer({
                     {activeKey.label}
                   </span>
                   <span className="hidden sm:inline text-[var(--ux-text-muted)]">·</span>
-                  <span className="truncate font-mono text-[10.5px] text-[var(--ux-text-muted)]">
+                  <span className="truncate font-mono text-[10.5px] text-[var(--ux-text-muted)]" title={isGradioMode ? activeKey.baseUrl : resolvedActiveModel}>
                     {isGradioMode
-                      ? activeKey.baseUrl.split('/').pop() || resolvedActiveModel
+                      ? activeKey.baseUrl
+                          .trim()
+                          .replace(/^https?:\/\/(huggingface\.co\/spaces\/)?/i, '')
+                          .replace(/\.hf\.space\/?$/i, '')
+                          .replace(/\/+$/, '') || resolvedActiveModel
                       : activeModelMeta?.label || resolvedActiveModel}
                   </span>
+                  {isGradioMode && (
+                    <span
+                      className={`hidden sm:inline rounded px-1 py-0.5 text-[8.5px] font-semibold uppercase shrink-0 ${
+                        activeKey.apiKey.trim()
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : 'bg-slate-500/15 text-[var(--ux-text-muted)]'
+                      }`}
+                    >
+                      {activeKey.apiKey.trim() ? 'Token' : 'Anon'}
+                    </span>
+                  )}
                   <ChevronUp
                     className={`h-3 w-3 shrink-0 text-[var(--ux-text-muted)] transition-transform ${
                       modelMenuOpen ? 'rotate-180' : ''

@@ -21,6 +21,7 @@ import { ChatMessageItem } from './components/ChatMessageItem'
 import { CloudSyncModal, type CloudSyncStatus } from './components/CloudSyncModal'
 import { Composer } from './components/Composer'
 import { ContextInspectorDrawer } from './components/ContextInspectorDrawer'
+import { CursorGlow } from './components/CursorGlow'
 import { KeyVaultModal } from './components/KeyVaultModal'
 import { ModelSwitcher } from './components/ModelSwitcher'
 import { SettingsModal } from './components/SettingsModal'
@@ -70,6 +71,7 @@ import {
 import {
   canUseDecisionModel,
   evaluateAutoSearchDecision,
+  evaluateModelRoutingDecision,
   isUncensoredProfileOrModel,
   rerankSearchResultsWithDecision,
   UNCENSORED_PATTERN,
@@ -205,14 +207,25 @@ export function App() {
   const [vaultHandle, setVaultHandle] = useState<UnlockedVaultHandle | null>(null)
   const [vaultSyncing, setVaultSyncing] = useState(false)
   const [pendingMagicLinkUrl, setPendingMagicLinkUrl] = useState<string | null>(null)
+  const [cursorGlowEnabled, setCursorGlowEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('ultrax_cursor_glow_v1')
+      return saved === null ? true : saved === 'true'
+    } catch {
+      return true
+    }
+  })
   const [webSearchEnabled, setWebSearchEnabled] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
-  const [isGenerating, setIsGenerating] = useState(false)
+  const [generatingChatIds, setGeneratingChatIds] = useState<Set<string>>(() => new Set())
 
-  const abortControllerRef = useRef<AbortController | null>(null)
+  const abortControllersRef = useRef<Map<string, AbortController>>(new Map())
   const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const messageListRef = useRef<HTMLDivElement>(null)
   const bottomAnchorRef = useRef<HTMLDivElement>(null)
   const shouldAutoScrollRef = useRef(true)
+  const pinUntilRef = useRef<number>(0)
+  const lastScrolledChatIdRef = useRef<string | null>(null)
   const lastPushedMapRef = useRef<Map<string, number>>(new Map())
   const knownSyncedIdsRef = useRef<Set<string>>(new Set())
   const initialCloudLoadDoneRef = useRef(false)
@@ -224,8 +237,8 @@ export function App() {
   const lastPushedSettingsJsonRef = useRef<string | null>(null)
   const vaultHandleRef = useRef<UnlockedVaultHandle | null>(vaultHandle)
   vaultHandleRef.current = vaultHandle
-  const isGeneratingRef = useRef<boolean>(isGenerating)
-  isGeneratingRef.current = isGenerating
+  const generatingChatIdsRef = useRef<Set<string>>(generatingChatIds)
+  generatingChatIdsRef.current = generatingChatIds
   const activeKeyIdRef = useRef<string | null>(activeKeyId)
   activeKeyIdRef.current = activeKeyId
   const conversationsRef = useRef<Conversation[]>(conversations)
@@ -408,6 +421,14 @@ export function App() {
   useEffect(() => {
     saveHelperGeminiKey(helperGeminiKey)
   }, [helperGeminiKey])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('ultrax_cursor_glow_v1', String(cursorGlowEnabled))
+    } catch {
+      // ignore storage errors
+    }
+  }, [cursorGlowEnabled])
 
   useEffect(() => {
     saveActiveChatId(activeChatId)
@@ -624,7 +645,7 @@ export function App() {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return
       try {
         // 1. Refresh authoritative cloud chats (prunes deletions missed while asleep)
-        if (!isGeneratingRef.current) {
+        if (generatingChatIdsRef.current.size === 0) {
           const cloudChats = await fetchAllCloudConversations(uid)
           applyCloudChatsSnapshot(cloudChats, [], false)
 
@@ -705,14 +726,16 @@ export function App() {
 
   // Debounced auto-push of changed non-streaming conversations to Firestore
   useEffect(() => {
-    if (!cloudUser || isGenerating) return
+    if (!cloudUser) return
     // Wait for first authoritative server snapshot so offline devices never resurrect deleted chats
     if (!initialCloudLoadDoneRef.current) return
     const uid = cloudUser.uid
     const timer = window.setTimeout(() => {
       const pending = conversations.filter((conv) => {
         if (conv.messages.length === 0) return false
-        if (conv.messages.some((m) => m.isStreaming)) return false
+        if (conv.messages.some((m) => m.isStreaming) || generatingChatIdsRef.current.has(conv.id)) {
+          return false
+        }
         const lastPushed = lastPushedMapRef.current.get(conv.id)
         return !lastPushed || conv.updatedAt > lastPushed
       })
@@ -738,7 +761,7 @@ export function App() {
     }, 900)
 
     return () => window.clearTimeout(timer)
-  }, [conversations, cloudUser, isGenerating])
+  }, [conversations, cloudUser, generatingChatIds])
 
   // Auto-encrypt & push API key + search key + helper Gemini key edits to Firestore
   useEffect(() => {
@@ -801,18 +824,74 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
-  // Auto-scroll chat canvas when streaming
-  useEffect(() => {
-    if (shouldAutoScrollRef.current) {
-      bottomAnchorRef.current?.scrollIntoView({ behavior: isGenerating ? 'auto' : 'smooth' })
+  const isActiveChatGenerating = Boolean(
+    activeConversation && generatingChatIds.has(activeConversation.id),
+  )
+
+  const abortChatGeneration = useCallback((chatId: string) => {
+    const ctrl = abortControllersRef.current.get(chatId)
+    if (ctrl) {
+      ctrl.abort()
+      abortControllersRef.current.delete(chatId)
     }
-  }, [activeConversation?.messages, isGenerating])
+    setGeneratingChatIds((prev) => {
+      if (!prev.has(chatId)) return prev
+      const next = new Set(prev)
+      next.delete(chatId)
+      return next
+    })
+  }, [])
+
+  const scrollToBottomInstant = useCallback(() => {
+    const el = scrollContainerRef.current
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+  }, [])
+
+  // Snap instantly to the latest message whenever opening/switching chats
+  // and keep pinned through initial image/markdown/font layout expansion.
+  useEffect(() => {
+    const chatId = activeConversation?.id ?? null
+    if (!chatId || lastScrolledChatIdRef.current === chatId) return
+    lastScrolledChatIdRef.current = chatId
+    shouldAutoScrollRef.current = true
+    pinUntilRef.current = Date.now() + 1800
+    scrollToBottomInstant()
+    const raf = window.requestAnimationFrame(scrollToBottomInstant)
+    return () => window.cancelAnimationFrame(raf)
+  }, [activeConversation?.id, scrollToBottomInstant])
+
+  // Keep pinned to bottom when async content (persisted images, KaTeX, code blocks)
+  // grows the message list height while the user is at the bottom.
+  useEffect(() => {
+    const listEl = messageListRef.current
+    if (!listEl || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (shouldAutoScrollRef.current || Date.now() < pinUntilRef.current) {
+        scrollToBottomInstant()
+      }
+    })
+    observer.observe(listEl)
+    return () => observer.disconnect()
+  }, [activeConversation?.id, scrollToBottomInstant])
+
+  // Auto-scroll chat canvas when new messages arrive or stream in the viewed chat
+  useEffect(() => {
+    if (shouldAutoScrollRef.current || Date.now() < pinUntilRef.current) {
+      scrollToBottomInstant()
+    }
+  }, [activeConversation?.messages, isActiveChatGenerating, scrollToBottomInstant])
 
   const handleChatScroll = () => {
     const el = scrollContainerRef.current
     if (!el) return
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
     shouldAutoScrollRef.current = distanceFromBottom < 140
+  }
+
+  const handleUserScrollIntent = () => {
+    // User is actively scrolling — release the initial chat-open pin immediately
+    pinUntilRef.current = 0
   }
 
   const updateConversation = useCallback(
@@ -835,10 +914,10 @@ export function App() {
   )
 
   const handleNewChat = useCallback(() => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort()
-      abortControllerRef.current = null
-      setIsGenerating(false)
+    // Only cancel an in-flight temporary chat (which is being discarded);
+    // keep any saved background chats generating undisturbed!
+    if (temporaryChatRef.current) {
+      abortChatGeneration(temporaryChatRef.current.id)
     }
     // Exit temporary mode and discard any empty chats instead of adding a blank sidebar row
     setIsTemporaryMode(false)
@@ -846,13 +925,11 @@ export function App() {
     setConversations((prev) => prev.filter((c) => !c.temporary && c.messages.length > 0))
     setActiveChatId(null)
     shouldAutoScrollRef.current = true
-  }, [])
+  }, [abortChatGeneration])
 
   const handleToggleTemporaryChat = useCallback(() => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort()
-      abortControllerRef.current = null
-      setIsGenerating(false)
+    if (temporaryChatRef.current) {
+      abortChatGeneration(temporaryChatRef.current.id)
     }
     if (isTemporaryMode) {
       setIsTemporaryMode(false)
@@ -867,14 +944,12 @@ export function App() {
       shouldAutoScrollRef.current = true
       showToast("Temporary chat ON — won't be saved or synced")
     }
-  }, [isTemporaryMode, showToast])
+  }, [isTemporaryMode, abortChatGeneration, showToast])
 
   const handleSelectChat = useCallback(
     (id: string) => {
-      if (abortControllerRef.current && isTemporaryMode) {
-        abortControllerRef.current.abort()
-        abortControllerRef.current = null
-        setIsGenerating(false)
+      if (isTemporaryMode && temporaryChatRef.current) {
+        abortChatGeneration(temporaryChatRef.current.id)
       }
       setIsTemporaryMode(false)
       setTemporaryChat(null)
@@ -902,7 +977,7 @@ export function App() {
       }
       shouldAutoScrollRef.current = true
     },
-    [conversations, enabledKeys, isTemporaryMode],
+    [conversations, enabledKeys, isTemporaryMode, abortChatGeneration],
   )
 
   const handleSelectKeyAndModel = useCallback(
@@ -1162,8 +1237,12 @@ export function App() {
       })
 
       const controller = new AbortController()
-      abortControllerRef.current = controller
-      setIsGenerating(true)
+      abortControllersRef.current.set(convSnapshot.id, controller)
+      setGeneratingChatIds((prev) => {
+        const next = new Set(prev)
+        next.add(convSnapshot.id)
+        return next
+      })
       shouldAutoScrollRef.current = true
 
       // Optionally enrich the prompt with live Tavily / Exa search results (works with every model!)
@@ -1176,6 +1255,9 @@ export function App() {
         .reverse()
         .find((m) => m.role === 'user' && m.content.trim())
 
+      // Smart Model Routing via Gemini Decision 2 (same non-uncensored key only;
+      // strictly bypassed on HF Gradio Spaces, Inferway, image models, and uncensored chats/keys!)
+      let effectiveModel = targetModel
       const isImageGen = isOpenAIImageModel(targetKey.providerId, targetModel)
       const helperGeminiKeyProfile = resolveHelperGeminiProfile()
       const decisionAllowed =
@@ -1189,6 +1271,7 @@ export function App() {
           Boolean(helperGeminiKeyProfile),
         )
 
+      // Smart Auto Web Search & Smart Model Routing via Gemini Decision 2
       let shouldRunExternalSearch =
         !isImageGen &&
         webSearchEnabled &&
@@ -1197,23 +1280,57 @@ export function App() {
         Boolean(latestUserMsg)
       let effectiveSearchConfig = searchConfig
 
-      // Smart Auto Web Search via Gemini Decision 2 (strictly bypassed on uncensored keys/chats!)
-      if (
+      const shouldAutoRoute =
+        decisionAllowed &&
+        (settings.decisionAutoRouteModel ?? true) &&
+        triedKeyIds.length === 0 &&
+        Boolean(helperGeminiKeyProfile) &&
+        Boolean(latestUserMsg)
+
+      const shouldAutoSearch =
         !shouldRunExternalSearch &&
         decisionAllowed &&
         settings.decisionAutoSearch &&
         !webSearchEnabled &&
-        helperGeminiKeyProfile &&
-        latestUserMsg &&
+        Boolean(helperGeminiKeyProfile) &&
+        Boolean(latestUserMsg) &&
         searchConfig.provider !== 'native' &&
         hasExternalSearchKey(searchConfig)
-      ) {
-        const autoDecision = await evaluateAutoSearchDecision(
-          helperGeminiKeyProfile,
-          latestUserMsg.content,
-          settings.preferLocalProxy,
-          controller.signal,
-        )
+
+      if (shouldAutoRoute || shouldAutoSearch) {
+        const [routingDecision, autoDecision] = await Promise.all([
+          shouldAutoRoute && helperGeminiKeyProfile && latestUserMsg
+            ? evaluateModelRoutingDecision(
+                helperGeminiKeyProfile,
+                targetKey,
+                targetModel,
+                latestUserMsg.content,
+                Boolean(latestUserMsg.attachments?.length),
+                settings.preferLocalProxy,
+                controller.signal,
+              )
+            : Promise.resolve(null),
+          shouldAutoSearch && helperGeminiKeyProfile && latestUserMsg
+            ? evaluateAutoSearchDecision(
+                helperGeminiKeyProfile,
+                latestUserMsg.content,
+                settings.preferLocalProxy,
+                controller.signal,
+              )
+            : Promise.resolve(null),
+        ])
+
+        if (routingDecision?.model && routingDecision.model !== effectiveModel) {
+          effectiveModel = routingDecision.model
+          showToast(`Routed → ${routingDecision.model} (${routingDecision.reason})`)
+          updateConversation(convSnapshot.id, (c) => ({
+            ...c,
+            messages: c.messages.map((m) =>
+              m.id === assistantMsgId ? { ...m, model: effectiveModel } : m,
+            ),
+          }))
+        }
+
         if (autoDecision?.needsSearch) {
           shouldRunExternalSearch = true
           effectiveSearchConfig = {
@@ -1275,9 +1392,14 @@ export function App() {
                 m.id === assistantMsgId ? { ...m, isStreaming: false } : m,
               ),
             }))
-            if (abortControllerRef.current === controller) {
-              abortControllerRef.current = null
-              setIsGenerating(false)
+            if (abortControllersRef.current.get(convSnapshot.id) === controller) {
+              abortControllersRef.current.delete(convSnapshot.id)
+              setGeneratingChatIds((prev) => {
+                if (!prev.has(convSnapshot.id)) return prev
+                const next = new Set(prev)
+                next.delete(convSnapshot.id)
+                return next
+              })
             }
             return
           }
@@ -1292,7 +1414,7 @@ export function App() {
       try {
         const result = await sendChatCompletion({
           profile: targetKey,
-          model: targetModel,
+          model: effectiveModel,
           payload: finalPayload,
           temperature: settings.temperature,
           streaming: settings.streaming,
@@ -1464,9 +1586,14 @@ export function App() {
           ),
         }))
       } finally {
-        if (abortControllerRef.current === controller) {
-          abortControllerRef.current = null
-          setIsGenerating(false)
+        if (abortControllersRef.current.get(convSnapshot.id) === controller) {
+          abortControllersRef.current.delete(convSnapshot.id)
+          setGeneratingChatIds((prev) => {
+            if (!prev.has(convSnapshot.id)) return prev
+            const next = new Set(prev)
+            next.delete(convSnapshot.id)
+            return next
+          })
         }
       }
     },
@@ -1495,11 +1622,13 @@ export function App() {
       let targetConv: Conversation
       if (isTemporaryMode) {
         const base = temporaryChat ?? createTemporaryConversation(activeKey, resolvedModel)
+        // Automatically clear previous error cards when the user enters a new prompt
+        const cleanedMessages = base.messages.filter((m) => !(m.role === 'assistant' && Boolean(m.error)))
         targetConv = {
           ...base,
           title: 'Temporary chat',
           temporary: true,
-          messages: [...base.messages, userMsg],
+          messages: [...cleanedMessages, userMsg],
           updatedAt: now,
           activeKeyProfileId: activeKey.id,
           activeModel: resolvedModel,
@@ -1507,13 +1636,17 @@ export function App() {
         temporaryChatRef.current = targetConv
         setTemporaryChat(targetConv)
       } else if (activeConversation) {
+        // Automatically clear previous error cards when the user enters a new prompt
+        const cleanedMessages = activeConversation.messages.filter(
+          (m) => !(m.role === 'assistant' && Boolean(m.error)),
+        )
         targetConv = {
           ...activeConversation,
           title:
-            activeConversation.messages.length === 0
+            cleanedMessages.length === 0
               ? deriveChatTitle(content || attachments[0]?.name || 'New chat')
               : activeConversation.title,
-          messages: [...activeConversation.messages, userMsg],
+          messages: [...cleanedMessages, userMsg],
           updatedAt: now,
           activeKeyProfileId: activeKey.id,
           activeModel: resolvedModel,
@@ -1572,14 +1705,13 @@ export function App() {
   )
 
   const handleStop = useCallback(() => {
-    abortControllerRef.current?.abort()
-    abortControllerRef.current = null
-    setIsGenerating(false)
-  }, [])
+    if (!activeConversation) return
+    abortChatGeneration(activeConversation.id)
+  }, [activeConversation, abortChatGeneration])
 
   const handleEditUserMessage = useCallback(
     async (messageId: string, newContent: string) => {
-      if (!activeConversation || !activeKey || isGenerating) return
+      if (!activeConversation || !activeKey || generatingChatIds.has(activeConversation.id)) return
       const idx = activeConversation.messages.findIndex((m) => m.id === messageId)
       if (idx === -1) return
 
@@ -1599,12 +1731,12 @@ export function App() {
       }
       await runGeneration(updatedConv, activeKey, resolvedModel, generateId('msg'))
     },
-    [activeConversation, activeKey, isGenerating, resolvedModel, runGeneration],
+    [activeConversation, activeKey, generatingChatIds, resolvedModel, runGeneration],
   )
 
   const handleRegenerate = useCallback(
     async (assistantMsgId: string, overrideKey?: ApiKeyProfile) => {
-      if (!activeConversation || isGenerating) return
+      if (!activeConversation || generatingChatIds.has(activeConversation.id)) return
       const keyToUse = overrideKey ?? activeKey
       if (!keyToUse) return
       const modelToUse = overrideKey ? overrideKey.defaultModel : resolvedModel
@@ -1628,7 +1760,7 @@ export function App() {
 
       await runGeneration(convSnapshot, keyToUse, modelToUse, assistantMsgId)
     },
-    [activeConversation, isGenerating, activeKey, resolvedModel, runGeneration, showToast],
+    [activeConversation, generatingChatIds, activeKey, resolvedModel, runGeneration, showToast],
   )
 
   const handleRetryWithNextKey = useCallback(
@@ -1679,6 +1811,7 @@ export function App() {
 
   const handleDeleteChat = useCallback(
     (id: string) => {
+      abortChatGeneration(id)
       setConversations((prev) => prev.filter((c) => c.id !== id))
       lastPushedMapRef.current.delete(id)
       knownSyncedIdsRef.current.delete(id)
@@ -1692,7 +1825,7 @@ export function App() {
         setActiveChatId(null)
       }
     },
-    [activeChatId, cloudUser],
+    [activeChatId, cloudUser, abortChatGeneration],
   )
 
   const handleSignInGoogle = useCallback(async () => {
@@ -1957,6 +2090,7 @@ export function App() {
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-[var(--ux-bg)] text-[var(--ux-text)]">
+      <CursorGlow enabled={cursorGlowEnabled} />
       {/* Sidebar */}
       <Sidebar
         conversations={conversations}
@@ -1967,6 +2101,7 @@ export function App() {
         enabledKeyCount={enabledKeys.length}
         cloudUserEmail={cloudUser?.email ?? null}
         isTemporaryMode={isTemporaryMode}
+        generatingChatIds={generatingChatIds}
         onCloseMobile={() => setSidebarOpen(false)}
         onNewChat={handleNewChat}
         onToggleTemporaryChat={handleToggleTemporaryChat}
@@ -2140,6 +2275,8 @@ export function App() {
         <div
           ref={scrollContainerRef}
           onScroll={handleChatScroll}
+          onWheel={handleUserScrollIntent}
+          onTouchStart={handleUserScrollIntent}
           className="flex flex-1 flex-col overflow-y-auto"
         >
           {!activeConversation || activeConversation.messages.length === 0 ? (
@@ -2153,7 +2290,7 @@ export function App() {
               }}
             />
           ) : (
-            <div className="mx-auto w-full max-w-3xl flex-1 px-4 sm:px-6 py-6 space-y-6">
+            <div ref={messageListRef} className="mx-auto w-full max-w-3xl flex-1 px-4 sm:px-6 py-6 space-y-6">
               {isTemporaryMode && (
                 <div className="flex items-center justify-between gap-2 rounded-2xl border border-dashed border-red-500/40 bg-red-600/10 px-3.5 py-2 text-[11px] text-red-200/90">
                   <span className="inline-flex items-center gap-2 min-w-0">
@@ -2218,7 +2355,7 @@ export function App() {
           handoffMode={settings.handoffMode}
           searchConfig={searchConfig}
           webSearchEnabled={webSearchEnabled}
-          isGenerating={isGenerating}
+          isGenerating={isActiveChatGenerating}
           hasMessages={Boolean(activeConversation?.messages.length)}
           isTemporaryMode={isTemporaryMode}
           onSend={handleSend}
@@ -2328,10 +2465,12 @@ export function App() {
         fallbackGeminiKey={
           keyProfiles.find((k) => k.enabled && k.providerId === 'gemini' && k.apiKey.trim())?.apiKey ?? ''
         }
+        cursorGlowEnabled={cursorGlowEnabled}
         onClose={() => setSettingsOpen(false)}
         onChange={setSettings}
         onChangeSearchConfig={setSearchConfig}
         onChangeHelperGeminiKey={setHelperGeminiKey}
+        onToggleCursorGlow={setCursorGlowEnabled}
         onExportAll={handleExportAll}
         onImportAll={handleImportAll}
         onClearAllData={handleClearAllData}
