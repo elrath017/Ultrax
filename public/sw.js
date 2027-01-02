@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ultrax-shell-v4'
+const CACHE_NAME = 'ultrax-shell-v7'
 const APP_SHELL = ['/', '/index.html', '/favicon.svg?v=3', '/manifest.webmanifest?v=3']
 
 self.addEventListener('install', (event) => {

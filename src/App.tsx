@@ -8,6 +8,7 @@ import {
   type User,
 } from 'firebase/auth'
 import {
+  ArrowDown,
   ArrowLeftRight,
   Download,
   Menu,
@@ -75,6 +76,9 @@ import {
 import { prepareContextPayload } from './lib/contextHandoff'
 import {
   clearDeviceVaultHandle,
+  decryptConversationFromStorage,
+  encryptConversationForStorage,
+  isEncryptedConversation,
   loadDeviceVaultHandle,
   saveDeviceVaultHandle,
   type EncryptedVaultBlob,
@@ -93,8 +97,10 @@ import { deriveChatTitle, formatTokenCount, generateId } from './lib/id'
 import {
   deleteChatMediaFromCloud,
   deleteChatMediaLocally,
+  migrateChatMediaEncryption,
   persistAttachmentList,
   persistGeneratedMediaList,
+  setActiveMediaVaultHandle,
 } from './lib/mediaStore'
 import {
   buildExportBundle,
@@ -148,6 +154,7 @@ function getVaultFingerprint(
   profiles: ApiKeyProfile[],
   searchConfig?: WebSearchConfig,
   helperGeminiApiKey = '',
+  chatVaultConfig?: ChatVaultConfig,
 ): string {
   return JSON.stringify({
     profiles: profiles.map((k) => ({
@@ -175,6 +182,14 @@ function getVaultFingerprint(
         }
       : undefined,
     helperGeminiApiKey: helperGeminiApiKey.trim(),
+    chatVaultConfig:
+      chatVaultConfig && (chatVaultConfig.pinHash || chatVaultConfig.pinSalt)
+        ? {
+            enabled: Boolean(chatVaultConfig.enabled),
+            pinHash: chatVaultConfig.pinHash,
+            pinSalt: chatVaultConfig.pinSalt,
+          }
+        : null,
   })
 }
 
@@ -242,6 +257,7 @@ export function App() {
   })
   const [webSearchEnabled, setWebSearchEnabled] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
+  const [showScrollBottom, setShowScrollBottom] = useState(false)
   const [generatingChatIds, setGeneratingChatIds] = useState<Set<string>>(() => new Set())
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map())
@@ -262,6 +278,9 @@ export function App() {
   const lastPushedSettingsJsonRef = useRef<string | null>(null)
   const vaultHandleRef = useRef<UnlockedVaultHandle | null>(vaultHandle)
   vaultHandleRef.current = vaultHandle
+  const encryptedVaultCacheRef = useRef<Map<string, { sig: string; encrypted: Conversation }>>(new Map())
+  const migratedMediaChatIdsRef = useRef<Set<string>>(new Set())
+  const saveSeqRef = useRef(0)
   const generatingChatIdsRef = useRef<Set<string>>(generatingChatIds)
   generatingChatIdsRef.current = generatingChatIds
   const activeKeyIdRef = useRef<string | null>(activeKeyId)
@@ -280,6 +299,8 @@ export function App() {
   searchConfigRef.current = searchConfig
   const helperGeminiKeyRef = useRef<string>(helperGeminiKey)
   helperGeminiKeyRef.current = helperGeminiKey
+  const chatVaultConfigRef = useRef<ChatVaultConfig>(chatVaultConfig)
+  chatVaultConfigRef.current = chatVaultConfig
 
   const resolveHelperGeminiProfile = useCallback(
     (preferTarget?: ApiKeyProfile | null): ApiKeyProfile | null => {
@@ -322,6 +343,7 @@ export function App() {
         profiles: ApiKeyProfile[]
         searchConfig?: WebSearchConfig
         helperGeminiApiKey?: string
+        chatVaultConfig?: ChatVaultConfig
       },
       cipher?: string,
     ) => {
@@ -337,6 +359,16 @@ export function App() {
           : helperGeminiKeyRef.current
       if (decrypted.helperGeminiApiKey !== undefined) {
         setHelperGeminiKey(nextHelperKey)
+      }
+
+      const remoteChatVault = decrypted.chatVaultConfig
+      let nextChatVaultForFp: ChatVaultConfig | undefined
+      if (remoteChatVault && (remoteChatVault.pinHash || remoteChatVault.pinSalt)) {
+        setChatVaultConfig(remoteChatVault)
+        nextChatVaultForFp = remoteChatVault
+      } else {
+        // Remote blob predates chatVaultConfig syncing: keep local PIN so auto-sync uploads it
+        nextChatVaultForFp = undefined
       }
 
       const localById = new Map(keyProfilesRef.current.map((k) => [k.id, k]))
@@ -356,6 +388,7 @@ export function App() {
         exactCloudProfiles,
         nextSearch,
         nextHelperKey,
+        nextChatVaultForFp,
       )
       if (cipher) {
         lastAppliedVaultCipherRef.current = cipher
@@ -430,10 +463,133 @@ export function App() {
     }
   }, [activeTheme])
 
-  // Persist to localStorage
+  // Keep mediaStore decryption handle synchronized with Cloud Vault lock state
   useEffect(() => {
-    saveConversations(conversations)
-  }, [conversations])
+    setActiveMediaVaultHandle(vaultHandle)
+  }, [vaultHandle])
+
+  // Persist conversations to localStorage — vaulted chats are AES-256-GCM encrypted
+  // whenever the Cloud Vault is unlocked so DevTools/localStorage only holds ciphertext.
+  useEffect(() => {
+    const seq = ++saveSeqRef.current
+    const handle = vaultHandleRef.current
+    const needsEncrypt =
+      Boolean(handle) &&
+      conversations.some((c) => c.vaulted && !c.temporary && !isEncryptedConversation(c))
+
+    if (!needsEncrypt || !handle) {
+      saveConversations(conversations)
+      return
+    }
+
+    Promise.all(
+      conversations.map(async (c) => {
+        if (!c.vaulted || c.temporary || isEncryptedConversation(c)) return c
+        const sig = `${c.id}:${c.updatedAt}:${c.pinned ? 1 : 0}:${c.messages.length}`
+        const cached = encryptedVaultCacheRef.current.get(c.id)
+        if (cached && cached.sig === sig) return cached.encrypted
+        const encrypted = await encryptConversationForStorage(c, handle)
+        encryptedVaultCacheRef.current.set(c.id, { sig, encrypted })
+        return encrypted
+      }),
+    )
+      .then((safeList) => {
+        if (saveSeqRef.current === seq) {
+          saveConversations(safeList)
+        }
+      })
+      .catch(() => {
+        // Fallback safety: do not drop data if crypto unexpectedly fails
+      })
+  }, [conversations, vaultHandle])
+
+  // On Cloud Vault unlock: decrypt any encrypted vaulted chats in memory AND
+  // automatically migrate any older plaintext vaulted chats + images to AES-256-GCM.
+  useEffect(() => {
+    if (!vaultHandle) return
+    let cancelled = false
+    const handle = vaultHandle
+    const uid = cloudUser?.uid ?? null
+
+    const runDecryptAndMigrate = async () => {
+      const currentList = conversationsRef.current
+      const encryptedTargets = currentList.filter((c) => c.vaulted && isEncryptedConversation(c))
+      const plaintextTargets = currentList.filter(
+        (c) => c.vaulted && !c.temporary && !isEncryptedConversation(c),
+      )
+
+      // 1. Decrypt existing encrypted vaulted chats into memory
+      if (encryptedTargets.length > 0) {
+        const decryptedMap = new Map<string, Conversation>()
+        await Promise.all(
+          encryptedTargets.map(async (encConv) => {
+            const plain = await decryptConversationFromStorage(encConv, handle)
+            if (plain) {
+              const sig = `${plain.id}:${plain.updatedAt}:${plain.pinned ? 1 : 0}:${plain.messages.length}`
+              encryptedVaultCacheRef.current.set(plain.id, { sig, encrypted: encConv })
+              decryptedMap.set(plain.id, plain)
+            }
+          }),
+        )
+        if (!cancelled && decryptedMap.size > 0) {
+          setConversations((prev) =>
+            prev.map((c) => {
+              const dec = decryptedMap.get(c.id)
+              return dec && isEncryptedConversation(c) ? dec : c
+            }),
+          )
+        }
+      }
+
+      // 2. Migrate older plaintext vaulted chats -> encrypted in localStorage & Firestore
+      let migratedChats = 0
+      for (const plainConv of plaintextTargets) {
+        if (cancelled) return
+        if (plainConv.messages.some((m) => m.isStreaming)) continue
+        try {
+          const encrypted = await encryptConversationForStorage(plainConv, handle)
+          const sig = `${plainConv.id}:${plainConv.updatedAt}:${plainConv.pinned ? 1 : 0}:${plainConv.messages.length}`
+          encryptedVaultCacheRef.current.set(plainConv.id, { sig, encrypted })
+          if (uid) {
+            await pushConversationToCloud(uid, encrypted, handle)
+            lastPushedMapRef.current.set(plainConv.id, plainConv.updatedAt)
+            knownSyncedIdsRef.current.add(plainConv.id)
+          }
+          migratedChats++
+        } catch {
+          // Leave untouched if encryption fails
+        }
+      }
+
+      // 3. Migrate older plaintext images belonging to vaulted chats -> encrypted_image
+      const allVaultedIds = Array.from(
+        new Set([
+          ...encryptedTargets.map((c) => c.id),
+          ...plaintextTargets.map((c) => c.id),
+        ]),
+      )
+      let migratedImages = 0
+      for (const chatId of allVaultedIds) {
+        if (cancelled) return
+        const migKey = `${handle.salt}:${uid ?? 'local'}:${chatId}`
+        if (migratedMediaChatIdsRef.current.has(migKey)) continue
+        migratedMediaChatIdsRef.current.add(migKey)
+        migratedImages += await migrateChatMediaEncryption(chatId, 'encrypt', handle, uid)
+      }
+
+      if (!cancelled && (migratedChats > 0 || migratedImages > 0)) {
+        const parts: string[] = []
+        if (migratedChats > 0) parts.push(`${migratedChats} chat(s)`)
+        if (migratedImages > 0) parts.push(`${migratedImages} image(s)`)
+        showToast(`Encrypted ${parts.join(' & ')} in your Private Vault`)
+      }
+    }
+
+    void runDecryptAndMigrate()
+    return () => {
+      cancelled = true
+    }
+  }, [vaultHandle, cloudUser, showToast])
 
   useEffect(() => {
     saveKeyProfiles(keyProfiles)
@@ -551,6 +707,7 @@ export function App() {
           keyProfilesRef.current,
           searchConfigRef.current,
           helperGeminiKeyRef.current,
+          chatVaultConfigRef.current,
         )
         return
       }
@@ -616,6 +773,15 @@ export function App() {
           const existing = merged.get(cc.id)
           // Don't overwrite an actively streaming local chat
           if (existing?.messages.some((m) => m.isStreaming)) continue
+          // If local already holds the decrypted copy at the same or newer timestamp, keep it!
+          if (
+            existing &&
+            !isEncryptedConversation(existing) &&
+            isEncryptedConversation(cc) &&
+            existing.updatedAt >= cc.updatedAt
+          ) {
+            continue
+          }
           if (!existing || cc.updatedAt > existing.updatedAt) {
             merged.set(cc.id, cc)
           }
@@ -625,6 +791,36 @@ export function App() {
           return b.updatedAt - a.updatedAt
         })
       })
+
+      // Decrypt any newly pulled encrypted vaulted chats if Cloud Vault is unlocked
+      const activeHandle = vaultHandleRef.current
+      if (activeHandle) {
+        const newEncrypted = cloudChats.filter((cc) => isEncryptedConversation(cc))
+        if (newEncrypted.length > 0) {
+          void Promise.all(
+            newEncrypted.map(async (encConv) => {
+              const plain = await decryptConversationFromStorage(encConv, activeHandle)
+              return plain ? { encConv, plain } : null
+            }),
+          ).then((results) => {
+            const updates = new Map<string, Conversation>()
+            for (const r of results) {
+              if (!r) continue
+              const sig = `${r.plain.id}:${r.plain.updatedAt}:${r.plain.pinned ? 1 : 0}:${r.plain.messages.length}`
+              encryptedVaultCacheRef.current.set(r.plain.id, { sig, encrypted: r.encConv })
+              updates.set(r.plain.id, r.plain)
+            }
+            if (updates.size > 0) {
+              setConversations((prev) =>
+                prev.map((c) => {
+                  const dec = updates.get(c.id)
+                  return dec && isEncryptedConversation(c) ? dec : c
+                }),
+              )
+            }
+          })
+        }
+      }
     }
 
     // Initial vault load & cached CryptoKey restore
@@ -692,7 +888,7 @@ export function App() {
           if (pendingChats.length > 0) {
             await Promise.all(
               pendingChats.map(async (conv) => {
-                await pushConversationToCloud(uid, conv)
+                await pushConversationToCloud(uid, conv, vaultHandleRef.current)
                 lastPushedMapRef.current.set(conv.id, conv.updatedAt)
                 knownSyncedIdsRef.current.add(conv.id)
               }),
@@ -714,6 +910,7 @@ export function App() {
               keyProfilesRef.current,
               searchConfigRef.current,
               helperGeminiKeyRef.current,
+              chatVaultConfigRef.current,
             )
             if (lastSyncedVaultFpRef.current !== fp) {
               setVaultSyncing(true)
@@ -723,6 +920,7 @@ export function App() {
                 handle,
                 searchConfigRef.current,
                 helperGeminiKeyRef.current,
+                chatVaultConfigRef.current,
               )
               lastSyncedVaultFpRef.current = fp
               lastAppliedVaultCipherRef.current = uploaded.ciphertext
@@ -777,7 +975,7 @@ export function App() {
       setSyncStatus('syncing')
       Promise.all(
         pending.map(async (conv) => {
-          await pushConversationToCloud(uid, conv)
+          await pushConversationToCloud(uid, conv, vaultHandleRef.current)
           lastPushedMapRef.current.set(conv.id, conv.updatedAt)
           knownSyncedIdsRef.current.add(conv.id)
         }),
@@ -796,16 +994,23 @@ export function App() {
     return () => window.clearTimeout(timer)
   }, [conversations, cloudUser, generatingChatIds])
 
-  // Auto-encrypt & push API key + search key + helper Gemini key edits to Firestore
+  // Auto-encrypt & push API key + search key + helper Gemini key + Private Vault PIN config to Firestore
   useEffect(() => {
     if (!cloudUser || !vaultHandle || !initialVaultLoadDoneRef.current) return
-    const fp = getVaultFingerprint(keyProfiles, searchConfig, helperGeminiKey)
+    const fp = getVaultFingerprint(keyProfiles, searchConfig, helperGeminiKey, chatVaultConfig)
     if (lastSyncedVaultFpRef.current === fp) return
 
     const uid = cloudUser.uid
     const timer = window.setTimeout(() => {
       setVaultSyncing(true)
-      saveEncryptedVaultWithHandle(uid, keyProfiles, vaultHandle, searchConfig, helperGeminiKey)
+      saveEncryptedVaultWithHandle(
+        uid,
+        keyProfiles,
+        vaultHandle,
+        searchConfig,
+        helperGeminiKey,
+        chatVaultConfig,
+      )
         .then((blob) => {
           lastSyncedVaultFpRef.current = fp
           lastAppliedVaultCipherRef.current = blob.ciphertext
@@ -816,7 +1021,7 @@ export function App() {
     }, 800)
 
     return () => window.clearTimeout(timer)
-  }, [keyProfiles, searchConfig, helperGeminiKey, cloudUser, vaultHandle])
+  }, [keyProfiles, searchConfig, helperGeminiKey, chatVaultConfig, cloudUser, vaultHandle])
 
   // Debounced auto-push of settings (including selected theme) to Firestore
   useEffect(() => {
@@ -897,17 +1102,26 @@ export function App() {
   }, [activeConversation?.id, scrollToBottomInstant])
 
   // Auto-scroll chat canvas when new messages arrive or stream in the viewed chat
+  // Never scroll the empty Welcome screen to the bottom on mobile!
   useEffect(() => {
+    if (!activeConversation || activeConversation.messages.length === 0) {
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = 0
+      }
+      setShowScrollBottom(false)
+      return
+    }
     if (shouldAutoScrollRef.current || Date.now() < pinUntilRef.current) {
       scrollToBottomInstant()
     }
-  }, [activeConversation?.messages, isActiveChatGenerating, scrollToBottomInstant])
+  }, [activeConversation?.id, activeConversation?.messages, isActiveChatGenerating, scrollToBottomInstant])
 
   const handleChatScroll = () => {
     const el = scrollContainerRef.current
     if (!el) return
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
     shouldAutoScrollRef.current = distanceFromBottom < 140
+    setShowScrollBottom(distanceFromBottom > 260)
   }
 
   const handleUserScrollIntent = () => {
@@ -1486,6 +1700,7 @@ export function App() {
                   result.media,
                   cloudUser?.uid ?? null,
                   (errMsg) => showToast(errMsg),
+                  convSnapshot.vaulted ? vaultHandleRef.current : null,
                 )
             : undefined
 
@@ -1722,6 +1937,7 @@ export function App() {
           attachments,
           cloudUser?.uid ?? null,
           (errMsg) => showToast(errMsg),
+          targetConv.vaulted ? vaultHandleRef.current : null,
         ).then((persisted) => {
           updateConversation(chatId, (c) => ({
             ...c,
@@ -1935,17 +2151,36 @@ export function App() {
     [pendingMagicLinkUrl, showToast],
   )
 
+  const maskVaultedConversationsInMemory = useCallback(() => {
+    setActiveMediaVaultHandle(null)
+    migratedMediaChatIdsRef.current.clear()
+    setConversations((prev) =>
+      prev.map((c) => {
+        if (!c.vaulted || isEncryptedConversation(c)) return c
+        const cached = encryptedVaultCacheRef.current.get(c.id)
+        return cached ? cached.encrypted : c
+      }),
+    )
+    setActiveChatId((curr) => {
+      if (!curr) return null
+      const match = conversationsRef.current.find((c) => c.id === curr)
+      return match?.vaulted ? null : curr
+    })
+  }, [])
+
   const handleSignOutCloud = useCallback(async () => {
     const auth = getFirebaseAuth()
     if (!auth) return
     if (cloudUser) {
       await clearDeviceVaultHandle(cloudUser.uid)
     }
+    maskVaultedConversationsInMemory()
     setVaultHandle(null)
+    vaultHandleRef.current = null
     lastSyncedVaultFpRef.current = null
     await signOut(auth)
     showToast('Signed out & vault locked')
-  }, [cloudUser, showToast])
+  }, [cloudUser, maskVaultedConversationsInMemory, showToast])
 
   const handlePushAllChats = useCallback(async () => {
     if (!cloudUser) return
@@ -1956,7 +2191,7 @@ export function App() {
     )
     await Promise.all(
       list.map(async (conv) => {
-        await pushConversationToCloud(uid, conv)
+        await pushConversationToCloud(uid, conv, vaultHandleRef.current)
         lastPushedMapRef.current.set(conv.id, conv.updatedAt)
         knownSyncedIdsRef.current.add(conv.id)
       }),
@@ -1973,18 +2208,30 @@ export function App() {
     const cloudChats = await fetchAllCloudConversations(uid)
     lastPushedMapRef.current.clear()
     knownSyncedIdsRef.current.clear()
-    for (const cc of cloudChats) {
-      lastPushedMapRef.current.set(cc.id, cc.updatedAt)
-      knownSyncedIdsRef.current.add(cc.id)
-    }
+    const handle = vaultHandleRef.current
+    const resolvedChats = await Promise.all(
+      cloudChats.map(async (cc) => {
+        lastPushedMapRef.current.set(cc.id, cc.updatedAt)
+        knownSyncedIdsRef.current.add(cc.id)
+        if (handle && isEncryptedConversation(cc)) {
+          const dec = await decryptConversationFromStorage(cc, handle)
+          if (dec) {
+            const sig = `${dec.id}:${dec.updatedAt}:${dec.pinned ? 1 : 0}:${dec.messages.length}`
+            encryptedVaultCacheRef.current.set(dec.id, { sig, encrypted: cc })
+            return dec
+          }
+        }
+        return cc
+      }),
+    )
     saveSyncedChatIds(uid, knownSyncedIdsRef.current)
     initialCloudLoadDoneRef.current = true
-    setConversations(cloudChats)
+    setConversations(resolvedChats)
     setActiveChatId((curr) =>
-      curr && cloudChats.some((c) => c.id === curr) ? curr : null,
+      curr && resolvedChats.some((c) => c.id === curr && !c.vaulted) ? curr : null,
     )
     setSyncStatus('synced')
-    showToast(`Matched cloud (${cloudChats.length} chat(s))`)
+    showToast(`Matched cloud (${resolvedChats.length} chat(s))`)
   }, [cloudUser, showToast])
 
   const handleEncryptAndUploadVault = useCallback(
@@ -1996,6 +2243,7 @@ export function App() {
         passphrase,
         searchConfig,
         helperGeminiKey,
+        chatVaultConfig,
       )
       setRemoteVaultMeta(blob)
       setVaultHandle(handle)
@@ -2004,6 +2252,7 @@ export function App() {
         keyProfiles,
         searchConfig,
         helperGeminiKey,
+        chatVaultConfig,
       )
       lastAppliedVaultCipherRef.current = blob.ciphertext
       initialVaultLoadDoneRef.current = true
@@ -2014,7 +2263,7 @@ export function App() {
       }
       showToast('API & search keys encrypted — future changes auto-sync!')
     },
-    [cloudUser, keyProfiles, searchConfig, helperGeminiKey, showToast],
+    [cloudUser, keyProfiles, searchConfig, helperGeminiKey, chatVaultConfig, showToast],
   )
 
   const handleDecryptAndLoadVault = useCallback(
@@ -2041,11 +2290,13 @@ export function App() {
     if (cloudUser) {
       await clearDeviceVaultHandle(cloudUser.uid)
     }
+    maskVaultedConversationsInMemory()
     setVaultHandle(null)
+    vaultHandleRef.current = null
     lastSyncedVaultFpRef.current = null
     lastAppliedVaultCipherRef.current = null
     showToast('Vault locked on this device')
-  }, [cloudUser, showToast])
+  }, [cloudUser, maskVaultedConversationsInMemory, showToast])
 
   const handleRefreshVaultMeta = useCallback(async () => {
     if (!cloudUser) return
@@ -2121,6 +2372,13 @@ export function App() {
       const target = conversations.find((c) => c.id === id)
       if (!target) return
       const nextVaulted = !target.vaulted
+      const handle = vaultHandleRef.current
+      if (!nextVaulted) {
+        encryptedVaultCacheRef.current.delete(id)
+        for (const k of Array.from(migratedMediaChatIdsRef.current)) {
+          if (k.endsWith(`:${id}`)) migratedMediaChatIdsRef.current.delete(k)
+        }
+      }
       updateConversation(id, (c) => ({
         ...c,
         vaulted: nextVaulted,
@@ -2128,16 +2386,26 @@ export function App() {
         pinned: nextVaulted ? false : c.pinned,
         updatedAt: Date.now(),
       }))
+      if (handle) {
+        void migrateChatMediaEncryption(
+          id,
+          nextVaulted ? 'encrypt' : 'decrypt',
+          handle,
+          cloudUser?.uid ?? null,
+        )
+      }
       if (nextVaulted && activeChatId === id) {
         setActiveChatId(null)
       }
       showToast(
         nextVaulted
-          ? 'Moved chat to Private Vault'
+          ? handle
+            ? 'Moved to Private Vault (AES-256-GCM encrypted)'
+            : 'Moved to Private Vault — unlock Cloud Vault to encrypt'
           : 'Removed from Vault (moved to Archived)',
       )
     },
-    [conversations, activeChatId, updateConversation, showToast],
+    [conversations, activeChatId, cloudUser, updateConversation, showToast],
   )
 
   const handleClearChatVault = useCallback(async () => {
@@ -2150,6 +2418,7 @@ export function App() {
       abortChatGeneration(id)
       lastPushedMapRef.current.delete(id)
       knownSyncedIdsRef.current.delete(id)
+      encryptedVaultCacheRef.current.delete(id)
     }
 
     // 2. Remove from memory & active view immediately
@@ -2194,6 +2463,9 @@ export function App() {
     setTemporaryChat(null)
     temporaryChatRef.current = null
     setIsTemporaryMode(false)
+    setActiveMediaVaultHandle(null)
+    encryptedVaultCacheRef.current.clear()
+    migratedMediaChatIdsRef.current.clear()
     setVaultHandle(null)
     vaultHandleRef.current = null
     lastSyncedVaultFpRef.current = null
@@ -2310,8 +2582,8 @@ export function App() {
       {/* Main chat pane */}
       <main className="ultrax-ambient-bg relative flex min-w-0 flex-1 flex-col">
         {/* Top bar (blur sits on child layer so fixed mobile popovers stay viewport-anchored) */}
-        <header className="relative z-20 flex min-h-14 shrink-0 items-center justify-between gap-1.5 sm:gap-2 border-b border-[var(--ux-border)] px-2 sm:px-4 pt-[env(safe-area-inset-top)]">
-          <div className="pointer-events-none absolute inset-0 -z-10 bg-[var(--ux-bg)]/65 backdrop-blur-md" />
+        <header className="relative z-20 flex min-h-13 shrink-0 items-center justify-between gap-1.5 sm:gap-2 border-b border-[var(--ux-border)]/70 px-2 sm:px-4 pt-[env(safe-area-inset-top)]">
+          <div className="pointer-events-none absolute inset-0 -z-10 bg-[var(--ux-bg)]/72 backdrop-blur-xl" />
           <div className="flex flex-1 items-center gap-1.5 sm:gap-2 min-w-0">
             <button
               type="button"
@@ -2353,8 +2625,8 @@ export function App() {
               onClick={handleToggleTemporaryChat}
               className={`inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border text-xs font-medium transition cursor-pointer shrink-0 ${
                 isTemporaryMode
-                  ? 'border-dashed border-red-500 bg-red-600/18 text-red-300 shadow-xs shadow-red-900/30'
-                  : 'border-[var(--ux-border)] bg-[var(--ux-surface)] text-[var(--ux-text-muted)] hover:border-red-600/40 hover:text-red-400'
+                  ? 'border-dashed border-red-500 bg-red-600/18 text-red-300'
+                  : 'border-transparent bg-transparent text-[var(--ux-text-muted)] hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)]'
               }`}
               title={
                 isTemporaryMode
@@ -2389,14 +2661,14 @@ export function App() {
             <button
               type="button"
               onClick={() => setInspectorOpen(true)}
-              className="inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)] text-xs font-medium text-[var(--ux-text-secondary)] transition hover:border-red-600/40 hover:text-[var(--ux-text)] cursor-pointer shrink-0"
+              className="inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl bg-transparent text-xs font-medium text-[var(--ux-text-muted)] transition hover:bg-[var(--ux-surface-hover)] hover:text-[var(--ux-text)] cursor-pointer shrink-0"
               title="Inspect transferred context & system prompt"
               aria-label="Inspect context handoff"
             >
-              <ArrowLeftRight className="h-3.5 w-3.5 text-red-400 shrink-0" />
+              <ArrowLeftRight className="h-3.5 w-3.5 text-red-400/90 shrink-0" />
               <span className="hidden sm:inline">Context</span>
               {contextStats && contextStats.totalCount > 0 && (
-                <span className="hidden sm:inline rounded bg-red-600/15 px-1.5 py-0.5 font-mono text-[10px] text-red-400">
+                <span className="hidden sm:inline rounded-md bg-[var(--ux-surface-hover)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ux-text-secondary)] tabular-nums">
                   {contextStats.includedCount} · ~{formatTokenCount(contextStats.estimatedTokens)}
                 </span>
               )}
@@ -2503,39 +2775,61 @@ export function App() {
           )}
         </div>
 
-        {/* Composer */}
-        <Composer
-          activeKey={activeKey}
-          activeModel={resolvedModel}
-          handoffMode={settings.handoffMode}
-          searchConfig={searchConfig}
-          webSearchEnabled={webSearchEnabled}
-          isGenerating={isActiveChatGenerating}
-          hasMessages={Boolean(activeConversation?.messages.length)}
-          isTemporaryMode={isTemporaryMode}
-          onSend={handleSend}
-          onSelectModel={handleSelectKeyAndModel}
-          onSwitchGradioSpace={handleSwitchGradioSpace}
-          onSwitchGradioCategory={handleSwitchGradioCategory}
-          onSyncModels={handleSyncModels}
-          onToggleWebSearch={() => {
-            setWebSearchEnabled((prev) => {
-              const next = !prev
-              showToast(next ? 'Web search grounding ON' : 'Web search grounding OFF')
-              return next
-            })
-          }}
-          onStop={handleStop}
-          onOpenKeyVault={() => {
-            setKeyVaultPreselect(undefined)
-            setKeyVaultOpen(true)
-          }}
-          onInspectContext={() => setInspectorOpen(true)}
-        />
+        {/* Composer dock with subtle scroll fade & Jump-to-latest pill */}
+        <div className="relative z-10 shrink-0">
+          <div className="ultrax-scroll-fade pointer-events-none absolute -top-7 left-0 right-0 h-7" />
+          {showScrollBottom && activeConversation && activeConversation.messages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                shouldAutoScrollRef.current = true
+                setShowScrollBottom(false)
+                scrollContainerRef.current?.scrollTo({
+                  top: scrollContainerRef.current.scrollHeight,
+                  behavior: 'smooth',
+                })
+              }}
+              className="ultrax-hairline absolute -top-11 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-[var(--ux-surface-elevated)]/92 px-3 py-1.5 text-[11px] font-medium text-[var(--ux-text-secondary)] shadow-lg shadow-black/30 backdrop-blur-md transition hover:text-[var(--ux-text)] active:scale-95 cursor-pointer ultrax-animate-in"
+              title="Jump to latest message"
+              aria-label="Jump to latest message"
+            >
+              <ArrowDown className="h-3.5 w-3.5 text-red-400" />
+              <span>Latest</span>
+            </button>
+          )}
+          <Composer
+            activeKey={activeKey}
+            activeModel={resolvedModel}
+            handoffMode={settings.handoffMode}
+            searchConfig={searchConfig}
+            webSearchEnabled={webSearchEnabled}
+            isGenerating={isActiveChatGenerating}
+            hasMessages={Boolean(activeConversation?.messages.length)}
+            isTemporaryMode={isTemporaryMode}
+            onSend={handleSend}
+            onSelectModel={handleSelectKeyAndModel}
+            onSwitchGradioSpace={handleSwitchGradioSpace}
+            onSwitchGradioCategory={handleSwitchGradioCategory}
+            onSyncModels={handleSyncModels}
+            onToggleWebSearch={() => {
+              setWebSearchEnabled((prev) => {
+                const next = !prev
+                showToast(next ? 'Web search grounding ON' : 'Web search grounding OFF')
+                return next
+              })
+            }}
+            onStop={handleStop}
+            onOpenKeyVault={() => {
+              setKeyVaultPreselect(undefined)
+              setKeyVaultOpen(true)
+            }}
+            onInspectContext={() => setInspectorOpen(true)}
+          />
+        </div>
 
         {/* Floating toast notification */}
         {toast && (
-          <div className="pointer-events-none fixed bottom-28 left-1/2 z-50 -translate-x-1/2 rounded-full border border-red-600/35 bg-[var(--ux-surface-elevated)] px-4 py-2 text-xs font-medium text-[var(--ux-text)] shadow-xl ultrax-animate-in">
+          <div className="ultrax-hairline pointer-events-none fixed bottom-28 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[var(--ux-surface-elevated)]/92 px-4 py-1.5 text-xs font-medium text-[var(--ux-text)] shadow-xl shadow-black/35 backdrop-blur-md ultrax-animate-in">
             {toast}
           </div>
         )}

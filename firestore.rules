@@ -64,13 +64,18 @@ rules_version = '2';
 //
 // Collection: users/{userId}/media/{mediaId}
 // Document ID: mediaId (matches data.id, 1..128 chars)
-// Persisted generated images stored as compressed base64 data URLs for Spark-plan sync.
+// Persisted generated images for Spark-plan sync (unencrypted compressed base64
+// data URLs or client-side AES-256-GCM encrypted payloads).
 // Fields:
 //   - id: string (required, immutable on update, must equal mediaId, 1..128 chars)
 //   - chatId: string (required, immutable on update, 1..128 chars)
-//   - kind: string (required, == 'image')
-//   - mimeType: string (required, 'image/webp' | 'image/jpeg' | 'image/png')
-//   - data: string (required, 1..900000 chars, data:image/(webp|jpeg|png);base64,...)
+//   - kind: string (required, 'image' | 'encrypted_image')
+//   - mimeType: string (required, matched to kind:
+//       - kind == 'image': 'image/webp' | 'image/jpeg' | 'image/png'
+//       - kind == 'encrypted_image': 'application/octet-stream')
+//   - data: string (required, 1..900000 chars, matched to kind & mimeType:
+//       - kind == 'image': data:image/(webp|jpeg|png);base64,...
+//       - kind == 'encrypted_image': uxenc1:<base64Salt>:<base64Iv>:<base64Ciphertext>)
 //   - createdAt: number (required, immutable on update, JS epoch ms)
 //   - name: string (optional, 0..200 chars)
 //   - width: int (optional, 1..8192)
@@ -309,14 +314,20 @@ service cloud.firestore {
         mediaId is string && mediaId.size() >= 1 && mediaId.size() <= 128 &&
         data.id is string && data.id == mediaId &&
         data.chatId is string && data.chatId.size() >= 1 && data.chatId.size() <= 128 &&
-        data.kind is string && data.kind == 'image' &&
-        data.mimeType is string && data.mimeType in ['image/webp', 'image/jpeg', 'image/png'] &&
+        data.kind is string &&
+        data.mimeType is string &&
         data.data is string &&
         data.data.size() > 0 &&
         data.data.size() <= 900000 &&
-        ((data.mimeType == 'image/webp' && data.data.size() > 23 && data.data[0:23] == 'data:image/webp;base64,') ||
-         (data.mimeType == 'image/jpeg' && data.data.size() > 23 && data.data[0:23] == 'data:image/jpeg;base64,') ||
-         (data.mimeType == 'image/png' && data.data.size() > 22 && data.data[0:22] == 'data:image/png;base64,')) &&
+        ((data.kind == 'image' &&
+          data.mimeType in ['image/webp', 'image/jpeg', 'image/png'] &&
+          ((data.mimeType == 'image/webp' && data.data.size() > 23 && data.data[0:23] == 'data:image/webp;base64,') ||
+           (data.mimeType == 'image/jpeg' && data.data.size() > 23 && data.data[0:23] == 'data:image/jpeg;base64,') ||
+           (data.mimeType == 'image/png' && data.data.size() > 22 && data.data[0:22] == 'data:image/png;base64,'))) ||
+         (data.kind == 'encrypted_image' &&
+          data.mimeType == 'application/octet-stream' &&
+          data.data.size() > 7 &&
+          data.data[0:7] == 'uxenc1:')) &&
         isValidEpochMs(data.createdAt) &&
         isValidOptionalString(data, 'name', 0, 200) &&
         (!('width' in data) || (data.width is int && data.width >= 1 && data.width <= 8192)) &&

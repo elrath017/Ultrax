@@ -217,7 +217,7 @@ export function Composer({
   return (
     <div className="mx-auto w-full max-w-3xl px-2.5 sm:px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 sm:pt-2 space-y-2">
       {activeKey?.providerId === 'gradio' && (
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/12 px-3 py-2 text-[11px] leading-snug text-amber-900 dark:text-amber-200">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/[0.08] px-3 py-1.5 text-[11px] leading-snug text-amber-900 dark:text-amber-200/90">
           <div className="flex items-start gap-2 min-w-0 flex-1">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
             <span className="break-words">
@@ -263,10 +263,10 @@ export function Composer({
         </div>
       )}
       <div
-        className={`rounded-3xl border bg-[var(--ux-surface)] shadow-xl shadow-black/25 transition focus-within:ring-2 ${
+        className={`rounded-[24px] bg-[var(--ux-surface)]/95 backdrop-blur-md transition-shadow duration-150 ${
           isTemporaryMode
-            ? 'border-dashed border-red-500/50 focus-within:border-red-400 focus-within:ring-red-600/20'
-            : 'border-[var(--ux-border-strong)] focus-within:border-red-600/50 focus-within:ring-red-600/15'
+            ? 'ultrax-composer-shell-temp border border-dashed border-red-500/50 focus-within:border-red-400'
+            : 'ultrax-composer-shell'
         }`}
       >
         {/* Pending attachments strip */}
@@ -662,32 +662,32 @@ export function Composer({
               <button
                 type="button"
                 onClick={onStop}
-                className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[var(--ux-text)] text-[var(--ux-bg)] shadow-sm transition hover:opacity-90 cursor-pointer"
+                className="flex h-8.5 w-8.5 items-center justify-center rounded-full bg-[var(--ux-text)] text-[var(--ux-bg)] transition hover:opacity-90 active:scale-95 cursor-pointer"
                 title="Stop generating"
               >
-                <Square className="h-3.5 w-3.5 fill-current" />
+                <Square className="h-3 w-3 fill-current" />
               </button>
             ) : (
               <button
                 type="button"
                 onClick={handleSubmit}
                 disabled={!canSend && Boolean(activeKey)}
-                className={`flex h-9 w-9 items-center justify-center rounded-2xl transition cursor-pointer ${
+                className={`flex h-8.5 w-8.5 items-center justify-center rounded-full transition active:scale-95 cursor-pointer ${
                   canSend
-                    ? 'ultrax-gradient-bg text-white shadow-md shadow-red-600/25 hover:brightness-110'
-                    : 'bg-[var(--ux-surface-hover)] text-[var(--ux-text-muted)] cursor-not-allowed opacity-60'
+                    ? 'ultrax-gradient-bg text-white shadow-sm shadow-red-600/25 hover:brightness-110'
+                    : 'bg-[var(--ux-surface-hover)] text-[var(--ux-text-muted)] cursor-not-allowed opacity-50'
                 }`}
                 title="Send message (Enter)"
               >
-                <ArrowUp className="h-4.5 w-4.5 stroke-[2.5]" />
+                <ArrowUp className="h-4 w-4 stroke-[2.4]" />
               </button>
             )}
           </div>
         </div>
       </div>
 
-      <p className="mt-1.5 sm:mt-2 hidden sm:block text-center text-[11px] text-[var(--ux-text-muted)]">
-        API keys stay locally in your browser · Switching keys seamlessly carries over the full conversation context
+      <p className="hidden sm:block text-center text-[10.5px] tracking-[-0.005em] text-[var(--ux-text-muted)]/75">
+        Keys stay local · Switch models anytime with full context
       </p>
     </div>
   )

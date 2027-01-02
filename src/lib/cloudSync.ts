@@ -11,8 +11,10 @@ import {
 import {
   decryptVaultData,
   decryptWithVaultHandle,
+  encryptConversationForStorage,
   encryptVaultData,
   encryptWithVaultHandle,
+  isEncryptedConversation,
   type EncryptedVaultBlob,
   type UnlockedVaultHandle,
 } from './cryptoVault'
@@ -24,18 +26,21 @@ import type {
   Conversation,
   WebSearchConfig,
 } from '../types/chat'
+import type { ChatVaultConfig } from './storage'
 
 export interface VaultPayloadV2 {
   version: 2
   profiles: ApiKeyProfile[]
   searchConfig?: WebSearchConfig
   helperGeminiApiKey?: string
+  chatVaultConfig?: ChatVaultConfig
 }
 
 export interface DecryptedVaultContent {
   profiles: ApiKeyProfile[]
   searchConfig?: WebSearchConfig
   helperGeminiApiKey?: string
+  chatVaultConfig?: ChatVaultConfig
 }
 
 function normalizeDecryptedVault(raw: unknown): DecryptedVaultContent {
@@ -44,10 +49,19 @@ function normalizeDecryptedVault(raw: unknown): DecryptedVaultContent {
   }
   if (raw && typeof raw === 'object' && Array.isArray((raw as VaultPayloadV2).profiles)) {
     const v2 = raw as VaultPayloadV2
+    const cv = v2.chatVaultConfig
     return {
       profiles: v2.profiles,
       searchConfig: v2.searchConfig,
       helperGeminiApiKey: v2.helperGeminiApiKey,
+      chatVaultConfig:
+        cv && typeof cv === 'object'
+          ? {
+              enabled: Boolean(cv.enabled),
+              pinHash: typeof cv.pinHash === 'string' ? cv.pinHash : '',
+              pinSalt: typeof cv.pinSalt === 'string' ? cv.pinSalt : '',
+            }
+          : undefined,
     }
   }
   throw new Error('Decrypted vault format is invalid.')
@@ -78,6 +92,25 @@ function stripUndefinedDeep<T>(value: T): T {
  * well below Firestore's 1 MiB document limit while keeping text & code files.
  */
 function sanitizeConversationForCloud(conv: Conversation): Record<string, unknown> {
+  if (isEncryptedConversation(conv)) {
+    return {
+      id: conv.id,
+      title: 'Locked Vault Chat',
+      messages: conv.messages.slice(0, 500).map((m) => ({
+        id: m.id,
+        role: 'system',
+        content: m.content,
+        timestamp: m.timestamp,
+      })),
+      systemPrompt: '',
+      pinned: Boolean(conv.pinned),
+      archived: true,
+      vaulted: true,
+      createdAt: conv.createdAt,
+      updatedAt: conv.updatedAt,
+    }
+  }
+
   const sanitizedMessages: ChatMessage[] = conv.messages
     .filter((m) => !m.isStreaming)
     .slice(-500)
@@ -136,11 +169,24 @@ function sanitizeConversationForCloud(conv: Conversation): Record<string, unknow
 export async function pushConversationToCloud(
   userId: string,
   conversation: Conversation,
+  vaultHandle?: UnlockedVaultHandle | null,
 ): Promise<void> {
   const db = getFirebaseDb()
   if (!db) return
-  const ref = doc(db, 'users', userId, 'conversations', conversation.id)
-  await setDoc(ref, sanitizeConversationForCloud(conversation), { merge: true })
+  const payloadConv =
+    conversation.vaulted && vaultHandle && !isEncryptedConversation(conversation)
+      ? await encryptConversationForStorage(conversation, vaultHandle)
+      : conversation
+  const ref = doc(db, 'users', userId, 'conversations', payloadConv.id)
+  const sanitized = sanitizeConversationForCloud(payloadConv)
+  // For encrypted vaulted chats, do a full overwrite (no merge) so any legacy
+  // plaintext fields (rollingSummary, activeModel, activeKeyProfileId, uncensored)
+  // are completely wiped from Firestore.
+  if (isEncryptedConversation(payloadConv)) {
+    await setDoc(ref, sanitized)
+  } else {
+    await setDoc(ref, sanitized, { merge: true })
+  }
 }
 
 export async function deleteConversationFromCloud(
@@ -264,6 +310,7 @@ export async function saveEncryptedVaultToCloud(
   passphrase: string,
   searchConfig?: WebSearchConfig,
   helperGeminiApiKey?: string,
+  chatVaultConfig?: ChatVaultConfig,
 ): Promise<{ blob: EncryptedVaultBlob; handle: UnlockedVaultHandle }> {
   const db = getFirebaseDb()
   if (!db) {
@@ -274,6 +321,14 @@ export async function saveEncryptedVaultToCloud(
     profiles: keyProfiles,
     searchConfig,
     helperGeminiApiKey: helperGeminiApiKey?.trim() ?? '',
+    chatVaultConfig:
+      chatVaultConfig && (chatVaultConfig.pinHash || chatVaultConfig.pinSalt)
+        ? {
+            enabled: Boolean(chatVaultConfig.enabled),
+            pinHash: chatVaultConfig.pinHash,
+            pinSalt: chatVaultConfig.pinSalt,
+          }
+        : undefined,
   }
   const { blob, handle } = await encryptVaultData(payload, passphrase, keyProfiles.length)
   const ref = doc(db, 'users', userId, 'vault', 'apiKeys')
@@ -282,8 +337,8 @@ export async function saveEncryptedVaultToCloud(
 }
 
 /**
- * Re-encrypts and uploads API keys (plus search & helper Gemini keys) using an already-unlocked
- * non-extractable CryptoKey.
+ * Re-encrypts and uploads API keys (plus search, helper Gemini & Private Vault PIN config)
+ * using an already-unlocked non-extractable CryptoKey.
  */
 export async function saveEncryptedVaultWithHandle(
   userId: string,
@@ -291,6 +346,7 @@ export async function saveEncryptedVaultWithHandle(
   handle: UnlockedVaultHandle,
   searchConfig?: WebSearchConfig,
   helperGeminiApiKey?: string,
+  chatVaultConfig?: ChatVaultConfig,
 ): Promise<EncryptedVaultBlob> {
   const db = getFirebaseDb()
   if (!db) {
@@ -301,6 +357,14 @@ export async function saveEncryptedVaultWithHandle(
     profiles: keyProfiles,
     searchConfig,
     helperGeminiApiKey: helperGeminiApiKey?.trim() ?? '',
+    chatVaultConfig:
+      chatVaultConfig && (chatVaultConfig.pinHash || chatVaultConfig.pinSalt)
+        ? {
+            enabled: Boolean(chatVaultConfig.enabled),
+            pinHash: chatVaultConfig.pinHash,
+            pinSalt: chatVaultConfig.pinSalt,
+          }
+        : undefined,
   }
   const blob = await encryptWithVaultHandle(payload, handle, keyProfiles.length)
   const ref = doc(db, 'users', userId, 'vault', 'apiKeys')

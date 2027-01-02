@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { THEME_PRESETS } from '../config/themes'
+import { isEncryptedConversation } from '../lib/cryptoVault'
 import type { Conversation, ThemeId } from '../types/chat'
 import { UltraxLogo } from './UltraxLogo'
 
@@ -297,20 +298,20 @@ export function Sidebar({
         </div>
 
         {/* New chat & temporary chat buttons */}
-        <div className="px-3 pb-2.5 flex items-center gap-1.5">
+        <div className="px-3 pb-2 flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => {
               onNewChat()
               onCloseMobile()
             }}
-            className="flex flex-1 min-w-0 items-center justify-between rounded-xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] px-3 py-2.5 text-sm font-medium text-[var(--ux-text)] shadow-sm transition hover:border-red-600/45 hover:bg-[var(--ux-surface-hover)] cursor-pointer"
+            className="flex flex-1 min-w-0 items-center justify-between rounded-xl border border-[var(--ux-border)] bg-[var(--ux-surface)]/75 px-3 py-2 text-[13px] font-medium text-[var(--ux-text)] transition hover:border-[var(--ux-border-strong)] hover:bg-[var(--ux-surface-hover)]/80 active:scale-[0.99] cursor-pointer"
           >
             <span className="inline-flex items-center gap-2 min-w-0 truncate">
               <MessageSquarePlus className="h-4 w-4 text-red-400 shrink-0" />
               <span className="truncate">New chat</span>
             </span>
-            <kbd className="rounded bg-[var(--ux-bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ux-text-muted)] border border-[var(--ux-border)] shrink-0">
+            <kbd className="rounded px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--ux-text-muted)]/80 border border-[var(--ux-border)]/80 shrink-0">
               Ctrl+K
             </kbd>
           </button>
@@ -321,10 +322,10 @@ export function Sidebar({
                 onToggleTemporaryChat()
                 onCloseMobile()
               }}
-              className={`flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border transition cursor-pointer ${
+              className={`flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl border transition cursor-pointer ${
                 isTemporaryMode
-                  ? 'border-dashed border-red-500 bg-red-600/20 text-red-300 shadow-sm shadow-red-900/30'
-                  : 'border-[var(--ux-border-strong)] bg-[var(--ux-surface)] text-[var(--ux-text-muted)] hover:border-red-600/45 hover:bg-[var(--ux-surface-hover)] hover:text-red-400'
+                  ? 'border-dashed border-red-500 bg-red-600/20 text-red-300'
+                  : 'border-[var(--ux-border)] bg-[var(--ux-surface)]/75 text-[var(--ux-text-muted)] hover:border-[var(--ux-border-strong)] hover:bg-[var(--ux-surface-hover)]/80 hover:text-red-400'
               }`}
               title={
                 isTemporaryMode
@@ -482,11 +483,14 @@ export function Sidebar({
                   {group.items.map((conv) => {
                     const isActive = conv.id === activeChatId
                     const isEditing = editingId === conv.id
-                    const modelCount = new Set(
-                      conv.messages
-                        .filter((m) => m.role === 'assistant' && m.providerId)
-                        .map((m) => `${m.providerId}:${m.model ?? ''}`),
-                    ).size
+                    const isLockedEncrypted = isEncryptedConversation(conv)
+                    const modelCount = isLockedEncrypted
+                      ? 0
+                      : new Set(
+                          conv.messages
+                            .filter((m) => m.role === 'assistant' && m.providerId)
+                            .map((m) => `${m.providerId}:${m.model ?? ''}`),
+                        ).size
 
                     return (
                       <div
@@ -517,6 +521,11 @@ export function Sidebar({
                             <button
                               type="button"
                               onClick={() => {
+                                if (isLockedEncrypted) {
+                                  onOpenCloudSync()
+                                  onCloseMobile()
+                                  return
+                                }
                                 onSelectChat(conv.id)
                                 onCloseMobile()
                               }}
@@ -528,10 +537,14 @@ export function Sidebar({
                                   title="Generating response…"
                                 />
                               )}
-                              {conv.pinned && (
+                              {isLockedEncrypted ? (
+                                <Lock className="h-3 w-3 shrink-0 text-amber-400" />
+                              ) : conv.pinned ? (
                                 <Pin className="h-3 w-3 shrink-0 text-red-400" />
-                              )}
-                              <span className="truncate flex-1">{conv.title}</span>
+                              ) : null}
+                              <span className="truncate flex-1">
+                                {isLockedEncrypted ? 'Locked Vault Chat (unlock Cloud Vault)' : conv.title}
+                              </span>
                               {modelCount > 1 && (
                                 <span
                                   className="shrink-0 rounded bg-red-600/15 px-1 py-0.5 font-mono text-[9px] font-semibold text-red-400 group-hover:hidden"
@@ -548,80 +561,84 @@ export function Sidebar({
                                 isActive ? 'flex' : 'hidden'
                               } items-center gap-0.5 pr-1.5 lg:hidden lg:group-hover:flex shrink-0`}
                             >
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  onTogglePin(conv.id)
-                                }}
-                                className={`rounded-md p-1.5 lg:p-1 transition cursor-pointer ${
-                                  conv.pinned
-                                    ? 'text-red-400'
-                                    : 'text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-red-400'
-                                }`}
-                                title={conv.pinned ? 'Unpin' : 'Pin'}
-                              >
-                                <Pin className={`h-3.5 w-3.5 lg:h-3 lg:w-3 ${conv.pinned ? 'fill-current' : ''}`} />
-                              </button>
-                              {!showVault && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    onToggleArchive(conv.id)
-                                  }}
-                                  className="rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-[var(--ux-text)] cursor-pointer"
-                                  title={conv.archived ? 'Unarchive chat' : 'Archive chat'}
-                                  aria-label={conv.archived ? 'Unarchive chat' : 'Archive chat'}
-                                >
-                                  {conv.archived ? (
-                                    <ArchiveRestore className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
-                                  ) : (
-                                    <Archive className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                              {!isLockedEncrypted && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      onTogglePin(conv.id)
+                                    }}
+                                    className={`rounded-md p-1.5 lg:p-1 transition cursor-pointer ${
+                                      conv.pinned
+                                        ? 'text-red-400'
+                                        : 'text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-red-400'
+                                    }`}
+                                    title={conv.pinned ? 'Unpin' : 'Pin'}
+                                  >
+                                    <Pin className={`h-3.5 w-3.5 lg:h-3 lg:w-3 ${conv.pinned ? 'fill-current' : ''}`} />
+                                  </button>
+                                  {!showVault && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        onToggleArchive(conv.id)
+                                      }}
+                                      className="rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-[var(--ux-text)] cursor-pointer"
+                                      title={conv.archived ? 'Unarchive chat' : 'Archive chat'}
+                                      aria-label={conv.archived ? 'Unarchive chat' : 'Archive chat'}
+                                    >
+                                      {conv.archived ? (
+                                        <ArchiveRestore className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                                      ) : (
+                                        <Archive className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                                      )}
+                                    </button>
                                   )}
-                                </button>
-                              )}
-                              {chatVaultEnabled && hasChatVaultPin && onToggleVault && (showArchived || showVault) && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    onToggleVault(conv.id)
-                                  }}
-                                  className="rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-red-600/15 hover:text-red-400 cursor-pointer"
-                                  title={conv.vaulted ? 'Remove from Vault (move to Archived)' : 'Move to Private Vault'}
-                                  aria-label={conv.vaulted ? 'Remove from Vault' : 'Move to Private Vault'}
-                                >
-                                  {conv.vaulted ? (
-                                    <Unlock className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
-                                  ) : (
-                                    <Lock className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                                  {chatVaultEnabled && hasChatVaultPin && onToggleVault && (showArchived || showVault) && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        onToggleVault(conv.id)
+                                      }}
+                                      className="rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-red-600/15 hover:text-red-400 cursor-pointer"
+                                      title={conv.vaulted ? 'Remove from Vault (move to Archived)' : 'Move to Private Vault'}
+                                      aria-label={conv.vaulted ? 'Remove from Vault' : 'Move to Private Vault'}
+                                    >
+                                      {conv.vaulted ? (
+                                        <Unlock className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                                      ) : (
+                                        <Lock className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                                      )}
+                                    </button>
                                   )}
-                                </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      setEditingId(conv.id)
+                                      setEditingTitle(conv.title)
+                                    }}
+                                    className="rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-[var(--ux-text)] cursor-pointer"
+                                    title="Rename"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      onExportChat(conv.id)
+                                    }}
+                                    className="hidden sm:inline-flex rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-[var(--ux-text)] cursor-pointer"
+                                    title="Export Markdown"
+                                  >
+                                    <Download className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+                                  </button>
+                                </>
                               )}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  setEditingId(conv.id)
-                                  setEditingTitle(conv.title)
-                                }}
-                                className="rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-[var(--ux-text)] cursor-pointer"
-                                title="Rename"
-                              >
-                                <Pencil className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  onExportChat(conv.id)
-                                }}
-                                className="hidden sm:inline-flex rounded-md p-1.5 lg:p-1 text-[var(--ux-text-muted)] hover:bg-[var(--ux-bg)] hover:text-[var(--ux-text)] cursor-pointer"
-                                title="Export Markdown"
-                              >
-                                <Download className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
-                              </button>
                               <button
                                 type="button"
                                 onClick={(e) => {

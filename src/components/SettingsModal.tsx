@@ -937,7 +937,9 @@ export function SettingsModal({
                   </div>
                   <div className="mt-0.5 text-[11px] text-[var(--ux-text-muted)] leading-snug">
                     Hidden inside <strong>Archived chats</strong> and only visible when enabled.
-                    Locked chats never appear in chat lists, search, or archive counts.
+                    When Cloud Sync &amp; Vault is unlocked, vaulted chats and their images are{' '}
+                    <strong>AES-256-GCM encrypted</strong> in your browser before being stored in
+                    local storage or synced to Firestore.
                   </div>
                 </div>
                 <input

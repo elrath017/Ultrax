@@ -1,12 +1,11 @@
 import {
-  ArrowLeftRight,
+  ArrowUpRight,
   Code2,
   ExternalLink,
   KeyRound,
   Lightbulb,
   MessageSquareDashed,
   Plus,
-  ShieldCheck,
   Sparkles,
   Zap,
 } from 'lucide-react'
@@ -25,22 +24,22 @@ interface WelcomeScreenProps {
 const STARTER_PROMPTS = [
   {
     icon: Code2,
-    title: 'Debug or build code',
+    title: 'Write or debug code',
     prompt: 'Write a clean TypeScript debounce hook with cancellation support and explain how to test it.',
   },
   {
     icon: Lightbulb,
-    title: 'Learn a concept deeply',
+    title: 'Explain a concept',
     prompt: 'Explain how transformer attention works using an intuitive analogy first, then the key math.',
   },
   {
     icon: Zap,
-    title: 'Plan a project fast',
+    title: 'Plan fast',
     prompt: 'Help me architect a weekend SaaS MVP with zero monthly hosting cost and a clear launch checklist.',
   },
   {
     icon: Sparkles,
-    title: 'Draft & polish writing',
+    title: 'Draft & polish',
     prompt: 'Rewrite this idea into a crisp product pitch: an AI chat hub where free API keys share one seamless memory.',
   },
 ]
@@ -54,70 +53,54 @@ export function WelcomeScreen({
   const featuredFreeProviders = FREE_PROVIDER_ORDER.slice(0, 6).map((id) => getProviderPreset(id))
 
   return (
-    <div className="mx-auto my-auto flex w-full max-w-3xl flex-col items-center px-4 py-3 sm:py-4">
-      <div className="mb-2">
+    <div className="mx-auto my-auto flex w-full max-w-2xl flex-col items-center px-4 sm:px-6 py-4 sm:py-8 ultrax-animate-in">
+      <div className="mb-3.5 opacity-95">
         <UltraxLogo size="lg" showText={false} />
       </div>
 
-      <h1 className="text-center text-2xl sm:text-4xl font-bold tracking-tight text-[var(--ux-text)]">
+      <h1 className="text-center text-[1.75rem] sm:text-[2.15rem] font-semibold tracking-[-0.03em] leading-[1.12] text-[var(--ux-text)]">
         {isTemporaryMode ? (
           <>
-            <span className="ultrax-gradient-text">Temporary</span> Chat
+            <span className="ultrax-gradient-text">Temporary</span> chat
           </>
         ) : (
           <>
-            Welcome to <span className="ultrax-gradient-text">Ultrax</span>
+            How can I help<span className="text-[var(--ux-text-muted)]">?</span>
           </>
         )}
       </h1>
-      <p className="mt-1.5 max-w-xl text-center text-xs sm:text-sm leading-relaxed text-[var(--ux-text-secondary)]">
+      <p className="mt-2 max-w-md text-center text-[13px] leading-relaxed text-[var(--ux-text-muted)]">
         {isTemporaryMode
-          ? "This chat stays strictly in memory — it won't appear in your sidebar, local storage, or cloud sync, and is discarded when you leave or refresh."
-          : 'One sleek chat interface for all your free API keys. Switch between Gemini, Groq, OpenRouter, Cerebras, Mistral, and more mid-conversation — the next AI instantly gets the full history.'}
+          ? 'In memory only — never saved locally or synced to cloud.'
+          : 'Switch across your free API keys mid-chat without losing context.'}
       </p>
 
       {isTemporaryMode && (
-        <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-dashed border-red-500/50 bg-red-600/12 px-3.5 py-1 text-[11px] font-medium text-red-300">
+        <div className="mt-3.5 inline-flex items-center gap-1.5 rounded-full border border-dashed border-red-500/45 bg-red-600/10 px-3 py-1 text-[11px] font-medium text-red-300">
           <MessageSquareDashed className="h-3.5 w-3.5 text-red-400 shrink-0" />
-          Not saved locally or synced to cloud
+          Discarded when you exit or refresh
         </div>
       )}
 
-      {/* Feature pills */}
-      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs">
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--ux-border)] bg-[var(--ux-surface)] px-3 py-1 text-[var(--ux-text-secondary)]">
-          <ArrowLeftRight className="h-3.5 w-3.5 text-red-400" />
-          Seamless context handoff
-        </span>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--ux-border)] bg-[var(--ux-surface)] px-3 py-1 text-[var(--ux-text-secondary)]">
-          <Zap className="h-3.5 w-3.5 text-amber-400" />
-          Auto-switch on 429 rate limits
-        </span>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--ux-border)] bg-[var(--ux-surface)] px-3 py-1 text-[var(--ux-text-secondary)]">
-          <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-          100% local key storage
-        </span>
-      </div>
-
       {!hasKeys ? (
-        <div className="mt-3.5 w-full rounded-3xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)] p-3.5 sm:p-4 shadow-xl shadow-black/15">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 mb-3">
+        <div className="mt-6 w-full rounded-2xl border border-[var(--ux-border-strong)] bg-[var(--ux-surface)]/80 p-4 sm:p-5 backdrop-blur-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 mb-3.5">
             <div>
-              <h2 className="text-sm sm:text-base font-semibold text-[var(--ux-text)] flex items-center gap-2">
+              <h2 className="text-sm font-medium tracking-[-0.015em] text-[var(--ux-text)] flex items-center gap-2">
                 <KeyRound className="h-4 w-4 text-red-400" />
-                Connect a free API key to begin
+                Connect a free API key
               </h2>
-              <p className="mt-0.5 text-[11px] sm:text-xs text-[var(--ux-text-muted)]">
-                Add one or several free keys — swap them anytime inside the same chat.
+              <p className="mt-0.5 text-xs text-[var(--ux-text-muted)]">
+                Keys are stored locally and encrypted when synced.
               </p>
             </div>
             <button
               type="button"
               onClick={() => onOpenKeyVault()}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl ultrax-gradient-bg px-3.5 py-1.5 sm:py-2 text-xs font-semibold text-white shadow-md shadow-red-600/20 transition hover:brightness-110 cursor-pointer shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl ultrax-gradient-bg px-3.5 py-2 text-xs font-medium text-white transition hover:brightness-110 active:scale-[0.98] cursor-pointer shrink-0"
             >
               <Plus className="h-3.5 w-3.5" />
-              Add Custom / Any Key
+              Add key
             </button>
           </div>
 
@@ -125,17 +108,17 @@ export function WelcomeScreen({
             {featuredFreeProviders.map((provider) => (
               <div
                 key={provider.id}
-                className="group flex flex-col justify-between rounded-2xl border border-[var(--ux-border)] bg-[var(--ux-bg)]/60 p-3 transition hover:border-red-600/40"
+                className="group flex flex-col justify-between rounded-xl border border-[var(--ux-border)] bg-[var(--ux-bg)]/55 p-3 transition hover:border-[var(--ux-border-strong)] hover:bg-[var(--ux-surface-hover)]/40"
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <ProviderBadge providerId={provider.id} size="sm" />
-                      <span className="truncate text-xs font-semibold text-[var(--ux-text)]">
+                      <span className="truncate text-xs font-medium text-[var(--ux-text)]">
                         {provider.name}
                       </span>
                     </div>
-                    <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-emerald-400 shrink-0">
+                    <span className="text-[9.5px] font-medium uppercase tracking-wider text-emerald-400/90 shrink-0">
                       Free
                     </span>
                   </div>
@@ -149,7 +132,7 @@ export function WelcomeScreen({
                     href={provider.getKeyUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-red-400 hover:text-red-300"
+                    className="inline-flex items-center gap-1 text-[11px] text-[var(--ux-text-muted)] hover:text-red-400 transition"
                   >
                     Get key
                     <ExternalLink className="h-2.5 w-2.5" />
@@ -167,7 +150,7 @@ export function WelcomeScreen({
           </div>
         </div>
       ) : (
-        <div className="mt-5 grid w-full grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="mt-7 grid w-full grid-cols-1 sm:grid-cols-2 gap-2">
           {STARTER_PROMPTS.map((item) => {
             const Icon = item.icon
             return (
@@ -175,15 +158,16 @@ export function WelcomeScreen({
                 key={item.title}
                 type="button"
                 onClick={() => onQuickPrompt(item.prompt)}
-                className="group rounded-2xl border border-[var(--ux-border)] bg-[var(--ux-surface)] p-3.5 text-left transition hover:border-red-600/40 hover:bg-[var(--ux-surface-hover)]/70 cursor-pointer"
+                className="group relative flex flex-col rounded-2xl border border-[var(--ux-border)] bg-[var(--ux-surface)]/45 px-3.5 py-3 text-left transition-all duration-150 hover:border-[var(--ux-border-strong)] hover:bg-[var(--ux-surface)]/90 active:scale-[0.99] cursor-pointer"
               >
-                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--ux-text)]">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-red-600/15 text-red-400 transition group-hover:scale-105">
-                    <Icon className="h-3.5 w-3.5" />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[var(--ux-text)]">
+                    <Icon className="h-3.5 w-3.5 text-[var(--ux-text-muted)] transition group-hover:text-red-400" />
+                    {item.title}
                   </span>
-                  {item.title}
+                  <ArrowUpRight className="h-3.5 w-3.5 text-[var(--ux-text-muted)] opacity-0 -translate-x-0.5 translate-y-0.5 transition-all duration-150 group-hover:opacity-100 group-hover:translate-x-0 group-hover:translate-y-0" />
                 </div>
-                <p className="mt-2 text-xs leading-relaxed text-[var(--ux-text-muted)] line-clamp-2">
+                <p className="mt-1.5 text-[11.5px] leading-relaxed text-[var(--ux-text-muted)] line-clamp-2">
                   {item.prompt}
                 </p>
               </button>

@@ -8,6 +8,12 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore'
+import {
+  decryptMediaPayload,
+  ENC_MEDIA_PREFIX,
+  encryptMediaDataUrl,
+  type UnlockedVaultHandle,
+} from './cryptoVault'
 import { getFirebaseDb } from './firebase'
 import { generateId } from './id'
 import type { Attachment, GeneratedMedia } from '../types/chat'
@@ -15,9 +21,9 @@ import type { Attachment, GeneratedMedia } from '../types/chat'
 export interface PersistedMediaRecord {
   id: string
   chatId: string
-  kind: 'image'
-  mimeType: 'image/webp' | 'image/jpeg' | 'image/png'
-  /** Compressed base64 data URL (safely <= 750 KB for Firestore 1 MiB limit) */
+  kind: 'image' | 'encrypted_image'
+  mimeType: 'image/webp' | 'image/jpeg' | 'image/png' | 'application/octet-stream'
+  /** Compressed base64 data URL OR `uxenc1:<salt>:<iv>:<ciphertext>` when encrypted */
   data: string
   name?: string
   width?: number
@@ -29,6 +35,74 @@ const DB_NAME = 'ultrax_media_db'
 const STORE_NAME = 'images'
 const DB_VERSION = 1
 const MAX_FIRESTORE_DATA_LEN = 750_000
+
+let activeMediaVaultHandle: UnlockedVaultHandle | null = null
+const decryptedMediaCache = new Map<string, string>()
+
+/**
+ * Registers (or clears) the unlocked AES-256-GCM handle used to decrypt
+ * vaulted chat images in memory. Locking/clearing immediately wipes the
+ * decrypted image cache from RAM.
+ */
+export function setActiveMediaVaultHandle(handle: UnlockedVaultHandle | null): void {
+  if (!handle || (activeMediaVaultHandle && activeMediaVaultHandle.salt !== handle.salt)) {
+    decryptedMediaCache.clear()
+  }
+  activeMediaVaultHandle = handle
+}
+
+export function clearDecryptedMediaCache(): void {
+  decryptedMediaCache.clear()
+}
+
+export async function encryptMediaRecord(
+  record: PersistedMediaRecord,
+  handle: UnlockedVaultHandle,
+): Promise<PersistedMediaRecord> {
+  if (record.kind === 'encrypted_image' || record.data.startsWith(ENC_MEDIA_PREFIX)) {
+    return record
+  }
+  const imageMime =
+    record.mimeType === 'image/jpeg' || record.mimeType === 'image/png'
+      ? record.mimeType
+      : 'image/webp'
+  const ciphertext = await encryptMediaDataUrl(
+    record.data,
+    imageMime,
+    { name: record.name, width: record.width, height: record.height },
+    handle,
+  )
+  return {
+    id: record.id,
+    chatId: record.chatId,
+    kind: 'encrypted_image',
+    mimeType: 'application/octet-stream',
+    data: ciphertext,
+    createdAt: record.createdAt,
+  }
+}
+
+export async function decryptMediaRecord(
+  record: PersistedMediaRecord,
+  handle: UnlockedVaultHandle,
+): Promise<PersistedMediaRecord | null> {
+  if (record.kind !== 'encrypted_image' && !record.data.startsWith(ENC_MEDIA_PREFIX)) {
+    return record
+  }
+  const decrypted = await decryptMediaPayload(record.data, handle)
+  if (!decrypted) return null
+  return {
+    id: record.id,
+    chatId: record.chatId,
+    kind: 'image',
+    mimeType: decrypted.mimeType,
+    data: decrypted.dataUrl,
+    name: decrypted.name,
+    width: decrypted.width,
+    height: decrypted.height,
+    createdAt: record.createdAt,
+  }
+}
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
 
@@ -114,22 +188,26 @@ export async function uploadMediaToCloud(
 ): Promise<boolean> {
   const db = getFirebaseDb()
   if (!db) return false
-  if (record.data.length > MAX_FIRESTORE_DATA_LEN + 100_000) return false
+  if (record.data.length > 895_000) return false
   try {
+    const isEncrypted =
+      record.kind === 'encrypted_image' || record.data.startsWith(ENC_MEDIA_PREFIX)
     const payload: Record<string, unknown> = {
       id: record.id,
       chatId: record.chatId,
-      kind: 'image',
-      mimeType: record.mimeType,
+      kind: isEncrypted ? 'encrypted_image' : 'image',
+      mimeType: isEncrypted ? 'application/octet-stream' : record.mimeType,
       data: record.data,
       createdAt: record.createdAt,
     }
-    if (record.name) payload.name = record.name.slice(0, 200)
-    if (typeof record.width === 'number' && record.width >= 1 && record.width <= 8192) {
-      payload.width = Math.round(record.width)
-    }
-    if (typeof record.height === 'number' && record.height >= 1 && record.height <= 8192) {
-      payload.height = Math.round(record.height)
+    if (!isEncrypted) {
+      if (record.name) payload.name = record.name.slice(0, 200)
+      if (typeof record.width === 'number' && record.width >= 1 && record.width <= 8192) {
+        payload.width = Math.round(record.width)
+      }
+      if (typeof record.height === 'number' && record.height >= 1 && record.height <= 8192) {
+        payload.height = Math.round(record.height)
+      }
     }
     await setDoc(doc(db, 'users', userId, 'media', record.id), payload)
     return true
@@ -137,6 +215,96 @@ export async function uploadMediaToCloud(
     console.warn('[Ultrax media] Cloud upload failed:', err)
     return false
   }
+}
+
+export async function getChatMediaRecordsLocally(
+  chatId: string,
+): Promise<PersistedMediaRecord[]> {
+  const db = await openMediaDb()
+  if (!db) return []
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readonly')
+      const index = tx.objectStore(STORE_NAME).index('chatId')
+      const req = index.getAll(chatId)
+      req.onsuccess = () => resolve((req.result as PersistedMediaRecord[] | undefined) ?? [])
+      req.onerror = () => resolve([])
+    } catch {
+      resolve([])
+    }
+  })
+}
+
+/**
+ * Migrates all persisted images belonging to a chat between plaintext (`image`)
+ * and AES-256-GCM encrypted (`encrypted_image`) in both IndexedDB and Firestore.
+ * Covers both older local images and cloud-only images across devices.
+ */
+export async function migrateChatMediaEncryption(
+  chatId: string,
+  mode: 'encrypt' | 'decrypt',
+  handle: UnlockedVaultHandle,
+  userId?: string | null,
+): Promise<number> {
+  const byId = new Map<string, PersistedMediaRecord>()
+  const localRecords = await getChatMediaRecordsLocally(chatId)
+  for (const r of localRecords) {
+    byId.set(r.id, r)
+  }
+
+  if (userId) {
+    const db = getFirebaseDb()
+    if (db) {
+      try {
+        const colRef = collection(db, 'users', userId, 'media')
+        const snap = await getDocs(query(colRef, where('chatId', '==', chatId)))
+        snap.forEach((docSnap) => {
+          const remote = docSnap.data() as PersistedMediaRecord
+          if (!remote?.id || !remote?.data) return
+          const existing = byId.get(remote.id)
+          const remoteEncrypted =
+            remote.kind === 'encrypted_image' || remote.data.startsWith(ENC_MEDIA_PREFIX)
+          // Prefer whichever copy matches target state if we're already partially migrated
+          if (!existing) {
+            byId.set(remote.id, remote)
+          } else if (mode === 'encrypt' && remoteEncrypted) {
+            byId.set(remote.id, remote)
+          }
+        })
+      } catch {
+        // Proceed with local records if offline
+      }
+    }
+  }
+
+  let migrated = 0
+  for (const rec of byId.values()) {
+    const isEnc = rec.kind === 'encrypted_image' || rec.data.startsWith(ENC_MEDIA_PREFIX)
+    if (mode === 'encrypt' && !isEnc) {
+      try {
+        const encrypted = await encryptMediaRecord(rec, handle)
+        await saveMediaLocally(encrypted)
+        decryptedMediaCache.set(rec.id, rec.data)
+        if (userId) {
+          await uploadMediaToCloud(userId, encrypted)
+        }
+        migrated++
+      } catch {
+        // Leave original untouched if encryption fails
+      }
+    } else if (mode === 'decrypt' && isEnc) {
+      const decrypted = await decryptMediaRecord(rec, handle)
+      if (decrypted) {
+        await saveMediaLocally(decrypted)
+        decryptedMediaCache.set(rec.id, decrypted.data)
+        if (userId) {
+          await uploadMediaToCloud(userId, decrypted)
+        }
+        migrated++
+      }
+    }
+  }
+  return migrated
 }
 
 export async function fetchMediaFromCloud(
@@ -250,6 +418,7 @@ export async function persistGeneratedMediaList(
   mediaList: GeneratedMedia[],
   userId?: string | null,
   onCloudUploadError?: (msg: string) => void,
+  encryptHandle?: UnlockedVaultHandle | null,
 ): Promise<GeneratedMedia[]> {
   const results: GeneratedMedia[] = []
 
@@ -280,7 +449,7 @@ export async function persistGeneratedMediaList(
       ? item.name.replace(/\.(png|jpe?g|webp)$/i, '') + ext
       : `${mediaId}${ext}`
 
-    const record: PersistedMediaRecord = {
+    const plainRecord: PersistedMediaRecord = {
       id: mediaId,
       chatId,
       kind: 'image',
@@ -292,14 +461,21 @@ export async function persistGeneratedMediaList(
       createdAt: Date.now(),
     }
 
-    await saveMediaLocally(record)
+    const recordToStore = encryptHandle
+      ? await encryptMediaRecord(plainRecord, encryptHandle)
+      : plainRecord
+    if (encryptHandle) {
+      decryptedMediaCache.set(mediaId, compressed.data)
+    }
+
+    await saveMediaLocally(recordToStore)
     if (userId) {
       // Await upload (with 1 quick retry) so the image exists in Firestore BEFORE
       // the chat document syncs its mediaId pointer to other devices!
-      let uploaded = await uploadMediaToCloud(userId, record)
+      let uploaded = await uploadMediaToCloud(userId, recordToStore)
       if (!uploaded) {
         await new Promise((r) => window.setTimeout(r, 1200))
-        uploaded = await uploadMediaToCloud(userId, record)
+        uploaded = await uploadMediaToCloud(userId, recordToStore)
       }
       if (!uploaded) {
         onCloudUploadError?.(
@@ -311,8 +487,8 @@ export async function persistGeneratedMediaList(
     results.push({
       kind: 'image',
       // Drop heavy data: URL from localStorage/chat doc now that IndexedDB + Firestore hold it.
-      // Preserve external https:// URL as an extra backup if present.
-      url: item.url.startsWith('data:') ? '' : item.url,
+      // Preserve external https:// URL as an extra backup if present (unless encrypted Vault).
+      url: item.url.startsWith('data:') || encryptHandle ? '' : item.url,
       mediaId,
       mimeType: compressed.mimeType,
       name: normalizedName,
@@ -332,6 +508,7 @@ export async function persistAttachmentList(
   attachments: Attachment[],
   userId?: string | null,
   onCloudUploadError?: (msg: string) => void,
+  encryptHandle?: UnlockedVaultHandle | null,
 ): Promise<Attachment[]> {
   const results: Attachment[] = []
 
@@ -358,7 +535,7 @@ export async function persistAttachmentList(
       ? att.name.replace(/\.(png|jpe?g|webp|gif)$/i, '') + ext
       : `${mediaId}${ext}`
 
-    const record: PersistedMediaRecord = {
+    const plainRecord: PersistedMediaRecord = {
       id: mediaId,
       chatId,
       kind: 'image',
@@ -370,12 +547,19 @@ export async function persistAttachmentList(
       createdAt: Date.now(),
     }
 
-    await saveMediaLocally(record)
+    const recordToStore = encryptHandle
+      ? await encryptMediaRecord(plainRecord, encryptHandle)
+      : plainRecord
+    if (encryptHandle) {
+      decryptedMediaCache.set(mediaId, compressed.data)
+    }
+
+    await saveMediaLocally(recordToStore)
     if (userId) {
-      let uploaded = await uploadMediaToCloud(userId, record)
+      let uploaded = await uploadMediaToCloud(userId, recordToStore)
       if (!uploaded) {
         await new Promise((r) => window.setTimeout(r, 1200))
-        uploaded = await uploadMediaToCloud(userId, record)
+        uploaded = await uploadMediaToCloud(userId, recordToStore)
       }
       if (!uploaded) {
         onCloudUploadError?.(
@@ -400,17 +584,28 @@ const verifiedCloudMediaIds = new Set<string>()
 
 /**
  * Resolves a persisted image URL from IndexedDB first (instant), then Firestore
- * cloud sync (caching locally afterwards), falling back to the raw `item.url`.
- * Also self-heals: if a signed-in device has the image in IndexedDB but the cloud
- * doc was missed earlier, re-uploads it silently in the background.
+ * cloud sync (caching locally afterwards), decrypting AES-256-GCM Vault images
+ * in memory using the active unlocked Vault handle.
  */
 export async function resolvePersistedImageUrl(
   item: GeneratedMedia,
   userId?: string | null,
 ): Promise<string> {
   if (item.mediaId) {
+    const cachedPlain = decryptedMediaCache.get(item.mediaId)
+    if (cachedPlain) return cachedPlain
+
     const local = await getMediaLocally(item.mediaId)
     if (local?.data) {
+      const isEnc = local.kind === 'encrypted_image' || local.data.startsWith(ENC_MEDIA_PREFIX)
+      if (isEnc) {
+        if (!activeMediaVaultHandle) return ''
+        const decrypted = await decryptMediaPayload(local.data, activeMediaVaultHandle)
+        if (!decrypted) return ''
+        decryptedMediaCache.set(item.mediaId, decrypted.dataUrl)
+        return decrypted.dataUrl
+      }
+
       if (userId && !verifiedCloudMediaIds.has(item.mediaId)) {
         verifiedCloudMediaIds.add(item.mediaId)
         const db = getFirebaseDb()
@@ -434,6 +629,14 @@ export async function resolvePersistedImageUrl(
       const remote = await fetchMediaFromCloud(userId, item.mediaId)
       if (remote?.data) {
         verifiedCloudMediaIds.add(item.mediaId)
+        const isEnc = remote.kind === 'encrypted_image' || remote.data.startsWith(ENC_MEDIA_PREFIX)
+        if (isEnc) {
+          if (!activeMediaVaultHandle) return ''
+          const decrypted = await decryptMediaPayload(remote.data, activeMediaVaultHandle)
+          if (!decrypted) return ''
+          decryptedMediaCache.set(item.mediaId, decrypted.dataUrl)
+          return decrypted.dataUrl
+        }
         return remote.data
       }
     }

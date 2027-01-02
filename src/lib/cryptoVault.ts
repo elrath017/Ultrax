@@ -245,3 +245,234 @@ export async function clearDeviceVaultHandle(userId: string): Promise<void> {
     // ignore
   }
 }
+
+// ---------------------------------------------------------------------------
+// Zero-knowledge AES-256-GCM encryption for Private Vault chats & images
+// ---------------------------------------------------------------------------
+
+import type { Conversation } from '../types/chat'
+
+export const ENC_CHAT_PREFIX = 'uxchatenc1:'
+export const ENC_MEDIA_PREFIX = 'uxenc1:'
+const ENC_CHAT_CHUNK_SIZE = 440_000
+
+function uint8ToBase64Chunked(bytes: Uint8Array): string {
+  const chunkSize = 0x8000
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
+}
+
+export function isEncryptedConversation(conv: Conversation): boolean {
+  return (
+    Array.isArray(conv.messages) &&
+    conv.messages.length > 0 &&
+    conv.messages[0].role === 'system' &&
+    typeof conv.messages[0].content === 'string' &&
+    conv.messages[0].content.startsWith(ENC_CHAT_PREFIX)
+  )
+}
+
+/**
+ * Encrypts a vaulted Conversation's private content (title, messages, systemPrompt,
+ * rollingSummary, activeKeyProfileId, activeModel) into an opaque AES-256-GCM envelope.
+ * Preserves only structural metadata required by Firestore rules and sorting.
+ */
+export async function encryptConversationForStorage(
+  conv: Conversation,
+  handle: UnlockedVaultHandle,
+): Promise<Conversation> {
+  if (isEncryptedConversation(conv)) return conv
+
+  const secretPayload = {
+    title: conv.title,
+    messages: conv.messages.map((m) => ({ ...m, isStreaming: false })),
+    systemPrompt: conv.systemPrompt || '',
+    rollingSummary: conv.rollingSummary,
+    activeKeyProfileId: conv.activeKeyProfileId,
+    activeModel: conv.activeModel,
+    uncensored: conv.uncensored,
+  }
+
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const plaintext = new TextEncoder().encode(JSON.stringify(secretPayload))
+  const encryptedBuffer = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    handle.key,
+    plaintext,
+  )
+
+  const headerAndBody = `${ENC_CHAT_PREFIX}${handle.salt}:${bytesToBase64(iv)}:${uint8ToBase64Chunked(new Uint8Array(encryptedBuffer))}`
+
+  const chunks: string[] = []
+  for (let i = 0; i < headerAndBody.length; i += ENC_CHAT_CHUNK_SIZE) {
+    chunks.push(headerAndBody.slice(i, i + ENC_CHAT_CHUNK_SIZE))
+  }
+
+  return {
+    id: conv.id,
+    title: 'Locked Vault Chat',
+    messages: chunks.map((content, idx) => ({
+      id: idx === 0 ? 'enc_v1' : `enc_v1_${idx}`,
+      role: 'system' as const,
+      content,
+      timestamp: conv.createdAt,
+    })),
+    systemPrompt: '',
+    pinned: Boolean(conv.pinned),
+    archived: true,
+    vaulted: true,
+    createdAt: conv.createdAt,
+    updatedAt: conv.updatedAt,
+  }
+}
+
+/**
+ * Decrypts an encrypted vaulted Conversation back into memory using the unlocked
+ * AES-256-GCM handle. Returns `null` if the salt doesn't match or decryption fails.
+ */
+export async function decryptConversationFromStorage(
+  conv: Conversation,
+  handle: UnlockedVaultHandle,
+): Promise<Conversation | null> {
+  if (!isEncryptedConversation(conv)) return conv
+
+  try {
+    const joined = conv.messages.map((m) => m.content).join('')
+    if (!joined.startsWith(ENC_CHAT_PREFIX)) return null
+    const rest = joined.slice(ENC_CHAT_PREFIX.length)
+    const parts = rest.split(':')
+    if (parts.length !== 3) return null
+    const [salt, ivB64, ctB64] = parts
+    if (salt !== handle.salt) return null
+
+    const iv = base64ToBytes(ivB64)
+    const ciphertext = base64ToBytes(ctB64)
+    const decryptedBuffer = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv },
+      handle.key,
+      ciphertext,
+    )
+    const parsed = JSON.parse(new TextDecoder().decode(decryptedBuffer)) as {
+      title?: string
+      messages?: Conversation['messages']
+      systemPrompt?: string
+      rollingSummary?: string
+      activeKeyProfileId?: string
+      activeModel?: string
+      uncensored?: boolean
+    }
+    if (!Array.isArray(parsed.messages)) return null
+
+    return {
+      ...conv,
+      title: parsed.title || 'New chat',
+      messages: parsed.messages.map((m) => ({ ...m, isStreaming: false })),
+      systemPrompt: parsed.systemPrompt || '',
+      rollingSummary: parsed.rollingSummary,
+      activeKeyProfileId: parsed.activeKeyProfileId,
+      activeModel: parsed.activeModel,
+      uncensored: parsed.uncensored,
+      archived: true,
+      vaulted: true,
+    }
+  } catch {
+    return null
+  }
+}
+
+export interface DecryptedMediaPayload {
+  dataUrl: string
+  mimeType: 'image/webp' | 'image/jpeg' | 'image/png'
+  name?: string
+  width?: number
+  height?: number
+}
+
+/**
+ * Encrypts raw image bytes + metadata (mimeType, name, dimensions) into a compact
+ * AES-256-GCM string: `uxenc1:<salt>:<iv>:<ciphertext>`.
+ * Near-zero size overhead (+28 bytes + tiny header) so images stay safely under Firestore limits.
+ */
+export async function encryptMediaDataUrl(
+  dataUrl: string,
+  mimeType: 'image/webp' | 'image/jpeg' | 'image/png',
+  meta: { name?: string; width?: number; height?: number },
+  handle: UnlockedVaultHandle,
+): Promise<string> {
+  const commaIdx = dataUrl.indexOf(',')
+  if (commaIdx === -1) {
+    throw new Error('Invalid image data URL.')
+  }
+  const rawBytes = base64ToBytes(dataUrl.slice(commaIdx + 1))
+  const headerBytes = new TextEncoder().encode(
+    JSON.stringify({ m: mimeType, n: meta.name, w: meta.width, h: meta.height }),
+  )
+  if (headerBytes.length > 65_535) {
+    throw new Error('Media metadata too large.')
+  }
+
+  const plaintext = new Uint8Array(2 + headerBytes.length + rawBytes.length)
+  plaintext[0] = (headerBytes.length >> 8) & 0xff
+  plaintext[1] = headerBytes.length & 0xff
+  plaintext.set(headerBytes, 2)
+  plaintext.set(rawBytes, 2 + headerBytes.length)
+
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const encryptedBuffer = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    handle.key,
+    plaintext,
+  )
+
+  return `${ENC_MEDIA_PREFIX}${handle.salt}:${bytesToBase64(iv)}:${uint8ToBase64Chunked(new Uint8Array(encryptedBuffer))}`
+}
+
+/**
+ * Decrypts a compact `uxenc1:...` media record back into a browser `data:image/...;base64,...` URL.
+ */
+export async function decryptMediaPayload(
+  encoded: string,
+  handle: UnlockedVaultHandle,
+): Promise<DecryptedMediaPayload | null> {
+  if (!encoded.startsWith(ENC_MEDIA_PREFIX)) return null
+  try {
+    const parts = encoded.slice(ENC_MEDIA_PREFIX.length).split(':')
+    if (parts.length !== 3) return null
+    const [salt, ivB64, ctB64] = parts
+    if (salt !== handle.salt) return null
+
+    const iv = base64ToBytes(ivB64)
+    const ciphertext = base64ToBytes(ctB64)
+    const decryptedBuffer = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv },
+      handle.key,
+      ciphertext,
+    )
+    const plain = new Uint8Array(decryptedBuffer)
+    if (plain.length < 2) return null
+    const headerLen = (plain[0] << 8) | plain[1]
+    if (plain.length < 2 + headerLen) return null
+    const headerJson = new TextDecoder().decode(plain.subarray(2, 2 + headerLen))
+    const header = JSON.parse(headerJson) as {
+      m?: 'image/webp' | 'image/jpeg' | 'image/png'
+      n?: string
+      w?: number
+      h?: number
+    }
+    const mimeType =
+      header.m === 'image/jpeg' || header.m === 'image/png' ? header.m : 'image/webp'
+    const rawB64 = uint8ToBase64Chunked(plain.subarray(2 + headerLen))
+    return {
+      dataUrl: `data:${mimeType};base64,${rawB64}`,
+      mimeType,
+      name: header.n,
+      width: header.w,
+      height: header.h,
+    }
+  } catch {
+    return null
+  }
+}
